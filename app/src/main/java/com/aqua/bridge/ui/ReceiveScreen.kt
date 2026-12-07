@@ -678,12 +678,18 @@ fun ReceiveScreen(
         // service that is already running.
         TransferService.start(context, sending = false)
         var lastServicePushMs = 0L
+        // 2.2.54: always start with a clean active-file list, fresh
+        // or resume. A previous run's batch normally empties it via
+        // awaitAll, but a cancelled run can leave a stale card, and
+        // a resume would then show a ghost file that is not
+        // downloading. The completed set and received list below are
+        // the ones a resume must keep, not this.
+        activeDownloads.clear()
         if (!resume) {
             completedIndices.clear()
             receivedFiles.clear()
             downloadedBytes = 0L
             speedMeter.reset()
-            activeDownloads.clear()
             speedText = ""
             totalBytes = desc.totalBytes
             currentFile = ""
