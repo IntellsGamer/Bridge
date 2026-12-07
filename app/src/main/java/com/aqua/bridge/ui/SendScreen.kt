@@ -95,6 +95,7 @@ import com.aqua.bridge.transfer.DirectNetworkHelper
 import com.aqua.bridge.transfer.LocalHotspotManager
 import com.aqua.bridge.transfer.QrCode
 import com.aqua.bridge.transfer.SpeedMeter
+import com.aqua.bridge.transfer.supports5GHzP2p
 import com.aqua.bridge.transfer.TransferStats
 import com.aqua.bridge.transfer.TransferDescriptor
 import com.aqua.bridge.transfer.bluetoothPermissions
@@ -328,14 +329,13 @@ fun SendScreen(
     // A 2.4 GHz-only phone (Nokia G20) reports false here; on it
     // the 5 GHz option is greyed out in the band bar and in the
     // QR dialog, and the saved default is forced to 2.4 GHz.
-    val supports5GHz = remember {
-        try {
-            (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
-                ?.is5GHzBandSupported == true
-        } catch (_: Exception) {
-            false
-        }
-    }
+    // 2.2.57: the API check alone is not enough — the G20's chip
+    // reports 5 GHz even though it cannot host a 5 GHz group — so
+    // this also honours a persisted flag set when a group requested
+    // on 5 GHz actually comes up on 2.4 GHz. Read fresh on every
+    // recomposition (not remembered) so the flag takes effect as
+    // soon as a group falls back, without relaunching.
+    val supports5GHz = supports5GHzP2p(context)
     // 2.2.54: the sender's default Wi-Fi Direct band, in MHz
     // (5180 = 5 GHz, 2437 = 2.4 GHz). The band bar below sets it,
     // and every P2P group start uses it — the first start, the
@@ -944,14 +944,7 @@ fun SendScreen(
         // 2.2.13: Auto rates the phone and picks the fastest
         // transport for it; a fixed default uses its own order.
         val order = if (defaultMode == DirectMode.AUTO) {
-            val wifiManager = context.applicationContext
-                .getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            val supports5GHz = try {
-                wifiManager?.is5GHzBandSupported == true
-            } catch (_: Exception) {
-                false
-            }
-            autoTransportOrder(supports5GHz, p2pManager.isAvailable())
+            autoTransportOrder(supports5GHzP2p(context), p2pManager.isAvailable())
         } else {
             directTransportOrder(defaultMode)
         }

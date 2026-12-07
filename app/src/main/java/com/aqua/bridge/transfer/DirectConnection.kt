@@ -111,6 +111,42 @@ fun autoTransportOrder(
     else listOf(DirectMode.HOTSPOT, DirectMode.P2P)
 }
 
+/**
+ * 2.2.57: whether this phone can host a 5 GHz P2P group.
+ *
+ * `WifiManager.is5GHzBandSupported` alone is not reliable for this:
+ * it reports whether the Wi-Fi radio supports 5 GHz, and on some
+ * 2.4 GHz-only phones (Nokia G20) it still returns true — the chip
+ * reports the band even though the phone cannot host a 5 GHz group.
+ * So Bridge also watches what actually happens: when a group is
+ * requested on 5 GHz but the OS brings it up on 2.4 GHz, that is
+ * proof the phone cannot host 5 GHz, and the flag is persisted.
+ * A later group that does come up on 5 GHz clears the flag again,
+ * so a one-off fallback (radar, interference) does not stick.
+ */
+private const val PREF_P2P_5GHZ_FAILED = "p2p_5ghz_failed"
+
+fun loadP2p5ghzFailed(context: Context): Boolean =
+    context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE)
+        .getBoolean(PREF_P2P_5GHZ_FAILED, false)
+
+fun saveP2p5ghzFailed(context: Context, failed: Boolean) {
+    context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE).edit()
+        .putBoolean(PREF_P2P_5GHZ_FAILED, failed)
+        .apply()
+}
+
+/** Can this phone host a 5 GHz P2P group: the API check, and no observed fallback to 2.4 GHz. */
+fun supports5GHzP2p(context: Context): Boolean {
+    val api = try {
+        (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
+            ?.is5GHzBandSupported == true
+    } catch (_: Exception) {
+        false
+    }
+    return api && !loadP2p5ghzFailed(context)
+}
+
 data class DirectNetworkInfo(
     val mode: DirectMode,
     val ssid: String,
@@ -426,12 +462,7 @@ class WifiDirectManager(context: Context) {
         // so the QR carries the LIVE value read back below, not
         // this request.
         val effectiveFreqMHz = requestedFreqMHz ?: run {
-            val supports5GHz = try {
-                wifiManager?.is5GHzBandSupported == true
-            } catch (_: Exception) {
-                false
-            }
-            if (supports5GHz) 5180 else 2437
+            if (supports5GHzP2p(appContext)) 5180 else 2437
         }
         // 2.2.51: the createGroup config needs an explicit network
         // name and passphrase — a config with nulls fails with
@@ -546,6 +577,19 @@ class WifiDirectManager(context: Context) {
         // 2.2.50: the live operating frequency. Do not trust the
         // requested value — the OS may pick another channel.
         val freqMHz = group.frequency
+        // 2.2.57: learn whether this phone can actually host 5 GHz.
+        // If 5 GHz was requested but the group came up on 2.4 GHz,
+        // the phone cannot host 5 GHz — persist that so the 5 GHz
+        // option is greyed out from now on. If it did come up on
+        // 5 GHz, clear the flag again (a one-off fallback must not
+        // stick).
+        if (effectiveFreqMHz >= 5000 && freqMHz > 0) {
+            try {
+                saveP2p5ghzFailed(appContext, freqMHz < 5000)
+            } catch (_: Exception) {
+                // A failed flag write must never break the transfer.
+            }
+        }
         if (ssid.isNullOrBlank() || pass.isNullOrBlank()) {
             stop()
             throw DirectConnectionException("Wi-Fi Direct group gave no network name")
