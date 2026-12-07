@@ -611,26 +611,41 @@ object TransferClient {
     fun downloadManifest(
         descriptor: TransferDescriptor,
         connectTimeoutMs: Int = 5_000,
-        network: Network? = null
+        network: Network? = null,
+        retryBudgetMs: Long = 0
     ): PackageManifest {
-        val connection = get(descriptor, "/manifest?token=${descriptor.token}", connectTimeoutMs, network)
-        try {
-            val code = connection.responseCode
-            if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
-            val json = connection.inputStream.readBytes().toString(Charsets.UTF_8)
-            return Json { ignoreUnknownKeys = true }.decodeFromString<PackageManifest>(json)
-        } catch (e: java.net.SocketTimeoutException) {
-            throw DownloadException(
-                "Could not reach the sender at ${descriptor.host}. " +
-                    "You are not on the same network as the sender, ask the sender to show a new QR."
-            )
-        } catch (e: java.net.ConnectException) {
-            throw DownloadException(
-                "Could not connect to the sender at ${descriptor.host}. " +
-                    "You are not on the same network as the sender, ask the sender to show a new QR."
-            )
-        } finally {
-            connection.disconnect()
+        // 2.2.52: the network may have only just joined and not be
+        // usable yet — association done, DHCP still pending — so a
+        // failed connect right after joining is not proof the sender
+        // is gone. Retry inside the budget (the caller passes one
+        // only for the sender's own address, never for sweep
+        // probes), sleeping 1s between attempts, then throw the
+        // last error. A server that answers with an HTTP error is
+        // up, so that still fails at once, no retry.
+        val deadline = System.currentTimeMillis() + retryBudgetMs
+        var lastError: DownloadException? = null
+        while (true) {
+            val connection = get(descriptor, "/manifest?token=${descriptor.token}", connectTimeoutMs, network)
+            try {
+                val code = connection.responseCode
+                if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
+                val json = connection.inputStream.readBytes().toString(Charsets.UTF_8)
+                return Json { ignoreUnknownKeys = true }.decodeFromString<PackageManifest>(json)
+            } catch (e: java.net.SocketTimeoutException) {
+                lastError = DownloadException(
+                    "Could not reach the sender at ${descriptor.host}. " +
+                        "You are not on the same network as the sender, ask the sender to show a new QR."
+                )
+            } catch (e: java.net.ConnectException) {
+                lastError = DownloadException(
+                    "Could not connect to the sender at ${descriptor.host}. " +
+                        "You are not on the same network as the sender, ask the sender to show a new QR."
+                )
+            } finally {
+                connection.disconnect()
+            }
+            if (System.currentTimeMillis() >= deadline) throw lastError!!
+            Thread.sleep(1000)
         }
     }
 

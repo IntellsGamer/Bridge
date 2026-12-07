@@ -381,7 +381,7 @@ class WifiDirectManager(context: Context) {
     fun isAvailable(): Boolean = manager != null
 
     @SuppressLint("MissingPermission")
-    suspend fun startGroup(): DirectNetworkInfo {
+    suspend fun startGroup(requestedFreqMHz: Int? = null): DirectNetworkInfo {
         val mgr = manager
             ?: throw DirectConnectionException("Wi-Fi Direct is not available on this device")
         val ch = mgr.initialize(appContext, Looper.getMainLooper(), null)
@@ -414,18 +414,25 @@ class WifiDirectManager(context: Context) {
             } catch (_: Exception) { }
             delay(1500)
         }
-        // 2.2.50: pin the group's operating frequency. 5 GHz (5180,
-        // channel 36) if this phone supports it, else 2.4 GHz channel
-        // 6 (2437). The receiver scans only that frequency when it is
-        // in the QR, instead of all channels. The OS may still pick
-        // another frequency, so the QR carries the LIVE value read
-        // back below, not this request.
-        val supports5GHz = try {
-            wifiManager?.is5GHzBandSupported == true
-        } catch (_: Exception) {
-            false
+        // 2.2.52: the group's operating frequency. The caller may
+        // request one (the band switch). Otherwise 5 GHz (5180,
+        // channel 36) when this phone supports it, else 2.4 GHz
+        // channel 6 (2437) — 5 GHz is the default because that is
+        // the whole point of Wi-Fi Direct speed, and a 2.4 GHz-only
+        // receiver is handled by the sender's band switch / auto
+        // downgrade, not by giving up 5 GHz for everyone. The
+        // receiver scans only the frequency in the QR, instead of
+        // all channels. The OS may still pick another frequency,
+        // so the QR carries the LIVE value read back below, not
+        // this request.
+        val effectiveFreqMHz = requestedFreqMHz ?: run {
+            val supports5GHz = try {
+                wifiManager?.is5GHzBandSupported == true
+            } catch (_: Exception) {
+                false
+            }
+            if (supports5GHz) 5180 else 2437
         }
-        val requestedFreqMHz = if (supports5GHz) 5180 else 2437
         // 2.2.51: the createGroup config needs an explicit network
         // name and passphrase — a config with nulls fails with
         // "network name should be non empty" (only the no-arg
@@ -444,7 +451,7 @@ class WifiDirectManager(context: Context) {
                 // setGroupOperatingFrequency is API 29+; older devices
                 // get an unpinned group (the framework picks).
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    setGroupOperatingFrequency(requestedFreqMHz)
+                    setGroupOperatingFrequency(effectiveFreqMHz)
                 }
             }.build()
         var lastError: DirectConnectionException? = null

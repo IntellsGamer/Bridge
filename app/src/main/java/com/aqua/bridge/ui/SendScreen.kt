@@ -18,6 +18,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -191,6 +192,13 @@ class SendState {
     val showQrAgain = mutableStateOf(false)
     val switchingToP2p = mutableStateOf(false)
     val switchingToHotspot = mutableStateOf(false)
+    // 2.2.52: the current P2P group's operating frequency in MHz
+    // (0 = unknown / not a P2P group), the band switch in
+    // progress, and the auto-downgrade watchdog that flips a
+    // 5 GHz group to 2.4 GHz when no receiver connects.
+    val p2pFreqMHz = mutableStateOf(0)
+    val switchingBand = mutableStateOf(false)
+    val bandWatchdogJob = mutableStateOf<Job?>(null)
     val bluetoothListening = mutableStateOf(false)
     val bluetoothStatus = mutableStateOf<String?>(null)
     val bluetoothListener = mutableStateOf<BluetoothHandshake.Listener?>(null)
@@ -225,12 +233,39 @@ fun stopSendSession(
     state.server.value = null
     hotspotManager.stop()
     p2pManager.stop()
+    // 2.2.52: stop the band watchdog too, so a cancelled session
+    // never downgrades a group that no longer exists.
+    state.bandWatchdogJob.value?.cancel()
+    state.bandWatchdogJob.value = null
     state.mode.value = null
     state.ssid.value = null
     state.isWindowsShare.value = false
     state.speedMeter.reset()
     state.speedText.value = ""
     TransferService.stop(context)
+}
+
+// 2.2.52: keep the screen awake while a transfer is active.
+// Android has no runtime permission for this — it is a window
+// flag, not a permission — so the app just sets it while sending
+// or receiving and clears it when the transfer ends. Without it
+// the phone can lock mid-transfer and the Wi-Fi link can drop.
+// The flag is cleared when the screen leaves or the transfer
+// stops, so it never keeps the screen on outside a transfer.
+@Composable
+fun KeepScreenOn(active: Boolean) {
+    val context = LocalContext.current
+    DisposableEffect(active) {
+        val window = (context as? Activity)?.window
+        if (active) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -247,6 +282,14 @@ fun SendScreen(
     val context = LocalContext.current
     var skipped by state.skipped
     var phase by state.phase
+    // 2.2.52: keep the screen awake while a transfer is being
+    // prepared, the QR is up, or files are sending, so the phone
+    // cannot lock mid-transfer and drop the Wi-Fi link.
+    KeepScreenOn(
+        phase == SendPhase.PREPARING ||
+            phase == SendPhase.WAITING ||
+            phase == SendPhase.DOWNLOADING
+    )
     var payload by state.payload
     var expiresAt by state.expiresAt
     var remaining by state.remaining
@@ -312,6 +355,12 @@ fun SendScreen(
     // 2.2.9: the mirror — true while switching from a Wi-Fi Direct
     // group back to the hotspot.
     var switchingToHotspot by state.switchingToHotspot
+    // 2.2.52: the band switch — the current P2P group's operating
+    // frequency, true while a band switch is running, and the
+    // auto-downgrade watchdog job.
+    var p2pFreqMHz by state.p2pFreqMHz
+    var switchingBand by state.switchingBand
+    var bandWatchdogJob by state.bandWatchdogJob
     // 2.1.0: Bluetooth handshake. The sender makes itself
     // discoverable and listens on RFCOMM; the receiver finds it,
     // connects, and the two swap addresses. True while listening,
@@ -842,6 +891,7 @@ fun SendScreen(
         var descriptor = srv.descriptor
         var usedMode: DirectMode? = null
         var usedSsid: String? = null
+        var usedFreqMHz = 0
         var directError: String? = null
         // 2.2.13: Auto rates the phone and picks the fastest
         // transport for it; a fixed default uses its own order.
@@ -888,6 +938,7 @@ fun SendScreen(
             descriptor = srv.descriptorFor(info)
             usedMode = first
             usedSsid = info.ssid
+            if (first == DirectMode.P2P) usedFreqMHz = info.frequencyMHz
         } catch (e: Exception) {
             directError = e.message
             try {
@@ -901,6 +952,7 @@ fun SendScreen(
                 descriptor = srv.descriptorFor(info)
                 usedMode = second
                 usedSsid = info.ssid
+                if (second == DirectMode.P2P) usedFreqMHz = info.frequencyMHz
                 // The default transport failed, so the QR shows the
                 // other one. Say why on the QR card instead of
                 // silently using it, or nobody can tell whether the
@@ -928,6 +980,7 @@ fun SendScreen(
         } else {
             mode = usedMode
             ssid = usedSsid
+            p2pFreqMHz = usedFreqMHz
             descriptor to directError
         }
     }
@@ -1017,6 +1070,7 @@ fun SendScreen(
                     srv.shownHost = descriptor.host
                     mode = DirectMode.P2P
                     ssid = info.ssid
+                    p2pFreqMHz = info.frequencyMHz
                     directWarning = null
                     payload = descriptor.toQrPayload()
                     showQrAgain = true
@@ -1037,6 +1091,7 @@ fun SendScreen(
                         srv.shownHost = descriptor.host
                         mode = DirectMode.HOTSPOT
                         ssid = info.ssid
+                        p2pFreqMHz = 0
                         directWarning = "Wi-Fi Direct did not start: ${e.message}. Hotspot restored, scan again."
                         payload = descriptor.toQrPayload()
                         showQrAgain = true
@@ -1080,6 +1135,7 @@ fun SendScreen(
                     srv.shownHost = descriptor.host
                     mode = DirectMode.HOTSPOT
                     ssid = info.ssid
+                    p2pFreqMHz = 0
                     directWarning = null
                     payload = descriptor.toQrPayload()
                     showQrAgain = true
@@ -1095,6 +1151,7 @@ fun SendScreen(
                         srv.shownHost = descriptor.host
                         mode = DirectMode.P2P
                         ssid = info.ssid
+                        p2pFreqMHz = info.frequencyMHz
                         directWarning = "Hotspot did not start: ${e.message}. Wi-Fi Direct restored, scan again."
                         payload = descriptor.toQrPayload()
                         showQrAgain = true
@@ -1106,6 +1163,79 @@ fun SendScreen(
                         switchingToHotspot = false
                     }
                 }
+            }
+        }
+    }
+
+    // 2.2.52: switch the P2P group's band without changing the
+    // transport. The group is torn down and recreated on the
+    // requested frequency, same session, same files, same token,
+    // only the network changes — the QR refreshes and the receiver
+    // scans the new code. Used by the manual band button in the QR
+    // dialog and by the auto-downgrade watchdog. If the new group
+    // fails to start, the old band is restored so the receiver
+    // still has a QR to scan.
+    fun switchBand(freqMHz: Int) {
+        val srv = server ?: return
+        if (mode != DirectMode.P2P || isWindowsShare || switchingBand) return
+        if (p2pFreqMHz == freqMHz) return
+        switchingBand = true
+        scope.launch(Dispatchers.IO) {
+            try {
+                p2pManager.stopAndWait()
+                val info = p2pManager.startGroup(freqMHz)
+                val descriptor = srv.descriptorFor(info)
+                withContext(Dispatchers.Main) {
+                    srv.shownHost = descriptor.host
+                    ssid = info.ssid
+                    p2pFreqMHz = info.frequencyMHz
+                    directWarning = if (freqMHz >= 5000) {
+                        "Switched to 5 GHz — scan the new code."
+                    } else {
+                        "Switched to 2.4 GHz — scan the new code."
+                    }
+                    payload = descriptor.toQrPayload()
+                    showQrAgain = true
+                    switchingBand = false
+                }
+            } catch (e: Exception) {
+                try {
+                    val info = p2pManager.startGroup(p2pFreqMHz.takeIf { it > 0 })
+                    val descriptor = srv.descriptorFor(info)
+                    withContext(Dispatchers.Main) {
+                        srv.shownHost = descriptor.host
+                        ssid = info.ssid
+                        p2pFreqMHz = info.frequencyMHz
+                        directWarning = "Band switch failed: ${e.message}. Previous band restored, scan again."
+                        payload = descriptor.toQrPayload()
+                        showQrAgain = true
+                        switchingBand = false
+                    }
+                } catch (_: Exception) {
+                    withContext(Dispatchers.Main) {
+                        error = "Band switch failed: ${e.message}."
+                        switchingBand = false
+                    }
+                }
+            }
+        }
+    }
+
+    // 2.2.52: the auto-downgrade watchdog. A 5 GHz group is
+    // invisible to a 2.4 GHz-only receiver, and the sender cannot
+    // know the receiver's band before the group exists. So after
+    // the QR has been up for 30s with no receiver connected, the
+    // sender recreates the group on 2.4 GHz and refreshes the QR.
+    // A capable receiver connects in seconds, so it never sees the
+    // downgrade; a 2.4 GHz-only receiver just scans the new code.
+    // The job is cancelled the moment a receiver connects or the
+    // transfer is cancelled, so it never fires mid-transfer.
+    fun startBandWatchdog() {
+        bandWatchdogJob?.cancel()
+        bandWatchdogJob = scope.launch {
+            delay(30_000)
+            if (phase == SendPhase.WAITING && mode == DirectMode.P2P && p2pFreqMHz >= 5000) {
+                switchBand(2437)
             }
         }
     }
@@ -1207,6 +1337,10 @@ fun SendScreen(
                         payload = descriptor.toQrPayload()
                         expiresAt = expiry
                         phase = SendPhase.WAITING
+                        // 2.2.52: start the band watchdog — if no
+                        // receiver connects in 30s, a 5 GHz group
+                        // is recreated on 2.4 GHz.
+                        startBandWatchdog()
                         // 1.0.22: keep the transfer alive in the
                         // background from the moment the QR is up.
                         TransferService.start(context, sending = true)
@@ -1238,6 +1372,10 @@ fun SendScreen(
                                 disconnected = false
                                 showDisconnectDialog = false
                                 showQrAgain = false
+                                // 2.2.52: a receiver connected, so the
+                                // band watchdog stands down.
+                                bandWatchdogJob?.cancel()
+                                bandWatchdogJob = null
                                 // 2.2.15: first download marks the
                                 // start, for the You tab's time.
                                 // A resume keeps the original start,
@@ -1348,10 +1486,16 @@ fun SendScreen(
                 Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                // 2.2.52: LazyColumn, not a scrolling Column — the
+                // file list below is only composed for the rows on
+                // screen, so a 736-file transfer no longer composes
+                // 736 cards and thumbnails at once and stutters (or
+                // nearly crashes) a low-end phone like the Nokia G20.
+                LazyColumn(
+                    Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                item {
                 Text("Sending…", style = MaterialTheme.typography.headlineMedium)
                 Text(
                     when (mode) {
@@ -1420,21 +1564,25 @@ fun SendScreen(
                         }
                     }
                 }
+                } // end of the header item
                 // 2.2.21: the "Files" heading separates the live
                 // file progress above from the list of files
                 // already sent below. It only shows once at least
                 // one file is done, so it never heads an empty list.
                 if (acked.isNotEmpty()) {
-                    Text(
-                        "Files",
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
+                    item {
+                        Text(
+                            "Files",
+                            style = MaterialTheme.typography.headlineSmall,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
                 }
                 // 1.0.22: the files the receiver confirmed, listed
                 // the same way the Receive screen lists what arrived.
-                for (i in acked.sorted()) {
-                    val sent = selected.getOrNull(i) ?: continue
+                // Lazy: only the rows on screen are composed.
+                items(acked.sorted()) { i ->
+                    val sent = selected.getOrNull(i) ?: return@items
                     Card {
                         Row(
                             Modifier.fillMaxWidth().padding(12.dp),
@@ -1450,6 +1598,7 @@ fun SendScreen(
                         }
                     }
                 }
+                item {
                 Text("Timer paused while downloading", style = MaterialTheme.typography.bodyMedium)
                 if (disconnected) {
                     Text(
@@ -1459,6 +1608,7 @@ fun SendScreen(
                     )
                     Button(onClick = { pairAgain() }) { Text("Show QR again") }
                 }
+                } // end of the trailing item
                 }
                 OutlinedButton(onClick = { cancelTransfer() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel transfer") }
             }
@@ -2026,6 +2176,28 @@ fun SendScreen(
                                     onClick = { switchToHotspot() },
                                     enabled = !switchingToHotspot
                                 ) { Text(if (switchingToHotspot) "Switching…" else "Try hotspot") }
+                            }
+                            // 2.2.52: the band switch. A 5 GHz group
+                            // is fast but invisible to a 2.4 GHz-only
+                            // receiver (Nokia G20); a 2.4 GHz group
+                            // works with every Wi-Fi Direct device.
+                            // Tapping recreates the group on the
+                            // other band and shows a new QR to scan.
+                            // If no receiver connects in 30s the
+                            // sender downgrades on its own, so this
+                            // button is the manual way to do it now.
+                            if (mode == DirectMode.P2P && p2pFreqMHz > 0) {
+                                val on5GHz = p2pFreqMHz >= 5000
+                                OutlinedButton(
+                                    onClick = { switchBand(if (on5GHz) 2437 else 5180) },
+                                    enabled = !switchingBand
+                                ) {
+                                    Text(
+                                        if (switchingBand) "Switching…"
+                                        else if (on5GHz) "Switch to 2.4 GHz"
+                                        else "Switch to 5 GHz"
+                                    )
+                                }
                             }
                             // 2.1.0: Bluetooth handshake. The two
                             // phones swap addresses over Bluetooth,

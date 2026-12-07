@@ -35,6 +35,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Folder
@@ -259,6 +261,15 @@ fun ReceiveScreen(
 ) {
     val context = LocalContext.current
     var phase by state.phase
+    // 2.2.52: keep the screen awake while joining, connecting,
+    // downloading or verifying, so the phone cannot lock
+    // mid-transfer and drop the Wi-Fi link.
+    KeepScreenOn(
+        phase == ReceivePhase.JOINING ||
+            phase == ReceivePhase.CONNECTING ||
+            phase == ReceivePhase.DOWNLOADING ||
+            phase == ReceivePhase.VERIFYING
+    )
     var descriptor by state.descriptor
     var error by state.error
     var imported by state.imported
@@ -718,7 +729,17 @@ fun ReceiveScreen(
                         val trial = desc.copy(host = host)
                         status = "Connecting to $host…"
                         try {
-                            fetchedManifest = TransferClient.downloadManifest(trial, network = downloadNet())
+                            // 2.2.52: the sender's own address gets
+                            // a 15s retry budget — the network may
+                            // have just joined and not be usable yet
+                            // (DHCP still pending), so one failed
+                            // connect is not proof it is gone. Other
+                            // candidates are guesses, no retry.
+                            fetchedManifest = TransferClient.downloadManifest(
+                                trial,
+                                network = downloadNet(),
+                                retryBudgetMs = if (host == desc.host) 15_000 else 0
+                            )
                             workingDesc = trial
                             break
                         } catch (_: Exception) {
@@ -1281,10 +1302,16 @@ fun ReceiveScreen(
                 Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                // 2.2.52: LazyColumn, not a scrolling Column — the
+                // file list below is only composed for the rows on
+                // screen, so a 736-file transfer no longer composes
+                // 736 cards and thumbnails at once and stutters (or
+                // nearly crashes) a low-end phone like the Nokia G20.
+                LazyColumn(
+                    Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    item {
                     Text(if (phase == ReceivePhase.DONE) "Done" else "Receiving…", style = MaterialTheme.typography.headlineMedium)
                     descriptor?.let {
                         val transport = when (DirectMode.fromWire(it.mode)) {
@@ -1383,17 +1410,20 @@ fun ReceiveScreen(
                             color = MaterialTheme.colorScheme.error
                         )
                     }
+                    } // end of the header item
                     // 2.2.21: the "Files" heading separates the live
                     // file progress above from the list of files
                     // already received below. It only shows once at
                     // least one file has landed, so it never heads
                     // an empty list.
                     if (receivedFiles.isNotEmpty()) {
-                        Text(
-                            "Files",
-                            style = MaterialTheme.typography.headlineSmall,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
+                        item {
+                            Text(
+                                "Files",
+                                style = MaterialTheme.typography.headlineSmall,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                        }
                     }
                     // 1.0.17: the files as they land, same rows as
                     // the Send page: an icon, the name, the size.
@@ -1404,7 +1434,10 @@ fun ReceiveScreen(
                     // off the screen, and an .apk or .apks gets an
                     // Install button on its right, installed by
                     // Bridge itself with PackageInstaller.
-                    for ((path, size) in receivedFiles) {
+                    // 2.2.52: lazy — only the rows on screen are
+                    // composed, so a 736-file transfer does not
+                    // compose 736 cards and thumbnails at once.
+                    items(receivedFiles) { (path, size) ->
                         Card(
                             onClick = { openReceivedFile(context, receiveDest, destDir, path) }
                         ) {
