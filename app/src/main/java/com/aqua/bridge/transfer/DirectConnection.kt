@@ -111,10 +111,6 @@ fun autoTransportOrder(
     else listOf(DirectMode.HOTSPOT, DirectMode.P2P)
 }
 
-/**
- * 2.2.57: whether this phone can host a 5 GHz P2P group.
- *
- * `WifiManager.is5GHzBandSupported` alone is not reliable for this:
 /** Can this phone host a 5 GHz P2P group.
  *
  * 2.2.58: the real check. `is5GHzBandSupported` alone lies on some
