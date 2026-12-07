@@ -411,9 +411,15 @@ fun YouScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                // Always tappable once the storage walk has
+                // finished. It used to be disabled when there
+                // was nothing older than 30 days, so it just sat
+                // there dead with no explanation. The dialog
+                // already says when there is nothing to delete,
+                // so let the user reach it.
                 TextButton(
                     onClick = { showCleanupDialog = true },
-                    enabled = (storage?.oldCount ?: 0) > 0
+                    enabled = storage != null
                 ) {
                     Text(
                         text = "Clean up",
