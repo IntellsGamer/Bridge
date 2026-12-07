@@ -278,7 +278,19 @@ class TransferServer(
     // the doneCount in a "Pair again" QR. The server is the
     // authority on what landed.
     fun doneCount(): Int = synchronized(ackedIndices) { ackedPrefixCount(ackedIndices) }
+    // 2.2.54: bytes sent per file index, as a flow, so the Send
+    // screen can show one card per file currently downloading
+    // (up to 3 at a time for small files), each with its own
+    // progress bar. Only indices with bytes in flight are in the
+    // map; a finished file is removed when its stream closes.
+    private val _sentByIndexFlow = MutableStateFlow<Map<Int, Long>>(emptyMap())
+    val sentByIndexFlow: StateFlow<Map<Int, Long>> = _sentByIndexFlow.asStateFlow()
     private val sentByIndex = mutableMapOf<Int, Long>()
+    // 2.2.54: the file streams currently in flight. Was a single
+    // socket; parallel downloads run up to 3 at once, so it is a
+    // set now. The stall watchdog closes every client in it when
+    // no chunk has arrived for 30s.
+    private val activeFileClients = Collections.synchronizedSet(mutableSetOf<Socket>())
     private var serverSocket: ServerSocket? = null
     private var thread: Thread? = null
     private val stopped = AtomicBoolean(false)
@@ -316,7 +328,6 @@ class TransferServer(
     // file is actually streaming, so the hash/copy gap between files
     // (the receiver is busy, not gone) never trips it.
     @Volatile private var lastChunkMs = 0L
-    @Volatile private var activeFileClient: Socket? = null
     // 1.0.16: the host of the descriptor the sender actually showed,
     // and the last time any request or chunk arrived. If the shown
     // host leaves this phone's interfaces, the network the receiver
@@ -355,10 +366,13 @@ class TransferServer(
                 // cannot see the drop; these two can.
                 if (_state.value == State.DOWNLOADING) {
                     val now = System.currentTimeMillis()
-                    val stalled = activeFileClient
-                    if (stalled != null && now - lastChunkMs > 30_000) {
-                        try { stalled.close() } catch (_: IOException) { }
-                    } else if (stalled == null) {
+                    // 2.2.54: close every in-flight file stream when
+                    // no chunk has arrived for 30s. A single stalled
+                    // stream no longer stands for the whole transfer.
+                    val stalled = activeFileClients.toList()
+                    if (stalled.isNotEmpty() && now - lastChunkMs > 30_000) {
+                        stalled.forEach { try { it.close() } catch (_: IOException) { } }
+                    } else if (stalled.isEmpty()) {
                         val host = shownHost
                         val addrs = DirectNetworkHelper.interfaceAddresses()
                         if (host != null && host != "0.0.0.0" && addrs.isNotEmpty() && host !in addrs) {
@@ -394,6 +408,10 @@ class TransferServer(
     }
 
     private fun handleClient(client: Socket) {
+        // 2.2.54: which file index this connection is serving, if
+        // any — so the catch below can drop it from the per-file
+        // progress when the stream breaks.
+        var servingIndex: Int? = null
         try {
             client.soTimeout = 120_000
             val input = BufferedInputStream(client.getInputStream())
@@ -452,10 +470,14 @@ class TransferServer(
                     val item = files.getOrNull(index) ?: run {
                         writeResponse(client, 404, "Not Found", ByteArray(0)); return
                     }
+                    servingIndex = index
                     downloading = true
                     expiresAtMsMutable = System.currentTimeMillis() + 10 * 60 * 1000
                     _state.value = State.DOWNLOADING
-                    activeFileClient = client
+                    // 2.2.54: track this stream in the active set,
+                    // and publish the per-file progress so the Send
+                    // screen can show one card per active file.
+                    activeFileClients.add(client)
                     lastChunkMs = System.currentTimeMillis()
                     val header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
                         "Content-Length: ${item.size}\r\nConnection: close\r\n\r\n"
@@ -466,6 +488,7 @@ class TransferServer(
                     _currentIndex.value = index
                     _currentSent.value = 0L
                     sentByIndex[index] = 0L
+                    _sentByIndexFlow.value = sentByIndex.toMap()
                     val buf = ByteArray(8192)
                     openFile(item).use { fileIn ->
                         var n: Int
@@ -477,11 +500,14 @@ class TransferServer(
                             sentByIndex[index] = soFar
                             _currentSent.value = soFar
                             _sentBytes.value = sentByIndex.values.sum()
+                            _sentByIndexFlow.value = sentByIndex.toMap()
                         }
                     }
                     client.getOutputStream().flush()
                     // Completion is ack-based now: the receiver confirms
                     // each file after its hash check, via /ack.
+                    sentByIndex.remove(index)
+                    _sentByIndexFlow.value = sentByIndex.toMap()
                 }
                 // 2.2.0: keep-alive (Quick Share). The receiver pings
                 // every 10s while a transfer is running, so the sender
@@ -499,15 +525,21 @@ class TransferServer(
             // Clients now run on their own threads, so a failed
             // probe or manifest fetch must not clear the downloading
             // flag or the state while a file is still streaming.
-            if (client === activeFileClient) {
-                activeFileClient = null
+            // 2.2.54: a single dropped stream is not a disconnect
+            // any more — the receiver retries that file, and the
+            // other streams keep going. Only when the last active
+            // stream is gone does the transfer count as dropped.
+            activeFileClients.remove(client)
+            servingIndex?.let { sentByIndex.remove(it) }
+            _sentByIndexFlow.value = sentByIndex.toMap()
+            if (activeFileClients.isEmpty()) {
                 downloading = false
                 if (_state.value == State.DOWNLOADING) {
                     _state.value = State.DISCONNECTED
                 }
             }
         } finally {
-            if (client === activeFileClient) activeFileClient = null
+            activeFileClients.remove(client)
             try { client.close() } catch (_: IOException) { }
         }
     }

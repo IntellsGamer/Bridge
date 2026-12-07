@@ -84,6 +84,7 @@ import com.aqua.bridge.transfer.BluetoothHello
 import com.aqua.bridge.transfer.DirectConnectionException
 import com.aqua.bridge.transfer.DirectMode
 import com.aqua.bridge.transfer.DirectNetworkJoiner
+import com.aqua.bridge.transfer.ManifestEntry
 import com.aqua.bridge.transfer.P2pClient
 import com.aqua.bridge.transfer.PackageManifest
 import com.aqua.bridge.transfer.QrCode
@@ -112,6 +113,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 enum class ReceivePhase { SCANNING, JOINING, CONNECTING, DOWNLOADING, VERIFYING, DONE, FAILED }
 
@@ -208,6 +210,41 @@ private fun installReceivedApk(
 // longer wipes a receive in progress. The camera and Wi-Fi
 // permission flags stay in the screen: they are re-checked every
 // time it comes back, which is what you want for permissions.
+// 2.2.54: one file currently downloading, for the multi-card UI.
+data class ActiveDownload(val index: Int, val name: String, val downloaded: Long, val total: Long)
+
+// 2.2.54: files smaller than this download up to 3 at a time over
+// parallel HTTP/1.1 connections. A small file's whole transfer is
+// mostly one round trip plus its hash and ack, so downloading
+// three at once keeps the link busy while each file's hash and
+// ack finish. Larger files stay sequential: one big stream already
+// saturates the link, and parallel big streams just split it.
+const val SMALL_FILE_MAX_BYTES = 15L * 1024 * 1024
+const val PARALLEL_DOWNLOADS = 3
+
+// 2.2.54: the next batch of file indices to download together.
+// Small files go up to 3 at a time; a large file goes alone.
+// Skips indices already completed. Returns the batch and the
+// index to resume scanning from after it.
+fun nextDownloadBatch(
+    sizes: List<Long>,
+    start: Int,
+    completed: Set<Int>,
+): Pair<List<Int>, Int> {
+    var j = start
+    while (j < sizes.size && j in completed) j++
+    if (j >= sizes.size) return emptyList<Int>() to j
+    if (sizes[j] >= SMALL_FILE_MAX_BYTES) return listOf(j) to j + 1
+    val batch = mutableListOf<Int>()
+    while (j < sizes.size && batch.size < PARALLEL_DOWNLOADS) {
+        if (j in completed) { j++; continue }
+        if (sizes[j] >= SMALL_FILE_MAX_BYTES) break
+        batch.add(j)
+        j++
+    }
+    return batch to j
+}
+
 class ReceiveState {
     val phase = mutableStateOf(ReceivePhase.SCANNING)
     val descriptor = mutableStateOf<TransferDescriptor?>(null)
@@ -228,6 +265,11 @@ class ReceiveState {
     val fileCount = mutableStateOf(0)
     val currentFileDownloaded = mutableStateOf(0L)
     val currentFileTotal = mutableStateOf(0L)
+    // 2.2.54: the files currently downloading, one entry per
+    // active file (up to 3 for small files). The UI shows a card
+    // per active file, each with its own progress bar. A snapshot
+    // list, so replacing an entry recomposes just that card.
+    val activeDownloads = mutableStateListOf<ActiveDownload>()
     val reconnecting = mutableStateOf(false)
     val completedIndices = mutableSetOf<Int>()
     val disconnected = mutableStateOf(false)
@@ -291,6 +333,8 @@ fun ReceiveScreen(
     var reconnecting by state.reconnecting
     val completedIndices = state.completedIndices
     val receivedFiles = state.receivedFiles
+    // 2.2.54: the files currently downloading, for the multi-card UI.
+    val activeDownloads = state.activeDownloads
     var disconnected by state.disconnected
     var showDisconnectDialog by state.showDisconnectDialog
     val downloadCancelled = state.downloadCancelled
@@ -629,6 +673,7 @@ fun ReceiveScreen(
             receivedFiles.clear()
             downloadedBytes = 0L
             speedMeter.reset()
+            activeDownloads.clear()
             speedText = ""
             totalBytes = desc.totalBytes
             currentFile = ""
@@ -818,8 +863,10 @@ fun ReceiveScreen(
                     TransferClient.ack(workingDesc, i, network = downloadNet())
                 }
                 // Overall progress counts what is already saved.
-                var totalDownloaded = completedIndices.sumOf { manifest.files.getOrNull(it)?.size ?: 0L }
-                downloadedBytes = totalDownloaded
+                // 2.2.54: an AtomicLong — the parallel batches read
+                // it from their progress callbacks on other threads.
+                val totalDownloaded = AtomicLong(completedIndices.sumOf { manifest.files.getOrNull(it)?.size ?: 0L })
+                downloadedBytes = totalDownloaded.get()
                 val importedList = mutableListOf<String>()
                 val failedList = mutableListOf<String>()
                 for (i in completedIndices.toList()) {
@@ -857,100 +904,90 @@ fun ReceiveScreen(
                         ?.forEach { it.delete() }
                 } catch (_: Exception) {
                 }
-                for ((index, entry) in manifest.files.withIndex()) {
-                    if (downloadCancelled.get()) break
-                    // 2.2.0: keep-alive. Two missed pings means the
-                    // sender is gone; stop here and offer to pair
-                    // again, instead of burning 3 attempts per file.
-                    if (keepAliveFailures.get() >= 2) {
-                        disconnectedMidway = true
-                        break
-                    }
-                    if (index in completedIndices) continue
+                // 2.2.54: parallel downloads for small files. The
+                // per-file work is downloadOneFile, which returns
+                // what happened; the batch loop applies the result
+                // to the shared lists on this one thread, so no
+                // list is ever mutated from two coroutines at once.
+                // Progress during a batch is tracked in inFlight
+                // (index -> bytes so far); downloadedBytes is the
+                // completed total plus the in-flight sum.
+                val inFlight = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+                sealed interface FileOutcome {
+                    data class Done(val savedPath: String, val size: Long) : FileOutcome
+                    data class Failed(val path: String) : FileOutcome
+                    data class Rejected(val path: String) : FileOutcome
+                }
+                // One file's download: guards, dedup, retries, hash,
+                // ack. Does not touch the shared lists — it returns
+                // the outcome and the caller applies it.
+                suspend fun downloadOneFile(index: Int, entry: ManifestEntry): FileOutcome {
                     // Zip-slip guard: the file must stay inside the
                     // destination folder.
-                    if (!dest.isInside(entry.path)) {
-                        failedList.add(entry.path)
-                        continue
-                    }
+                    if (!dest.isInside(entry.path)) return FileOutcome.Rejected(entry.path)
                     // 2.2.14: literal-duplicate guard. The ack for a
                     // file can be lost after the file itself landed
-                    // 100%, so the sender still lists it as unsent
-                    // and the QR says to start from it. If this exact
-                    // file (same name, same size, same hash) is
-                    // already on disk, it is the same file, not a
-                    // different one that shares the name — so do not
-                    // download it again and do not save a "(1)" copy.
-                    // Just mark it done and ack it. The hash is the
-                    // proof; a same-named file with a different hash
-                    // falls through to the normal download, where
-                    // uniqueDestination keeps it as "(1)".
+                    // 100%, so the sender still lists it as unsent.
+                    // If this exact file (same name, same size, same
+                    // hash) is already on disk, it is the same file:
+                    // mark it done and ack it, do not download it
+                    // again and do not save a "(1)" copy.
                     if (entry.sha256.isNotEmpty()) {
                         if (dest.exists(entry.path) && dest.length(entry.path) == entry.size) {
                             val existingHash = dest.hash(entry.path) ?: ""
                             if (existingHash == entry.sha256) {
-                                completedIndices.add(index)
-                                totalDownloaded += entry.size
-                                downloadedBytes = totalDownloaded
-                                importedList.add(entry.path)
-                                receivedFiles.add(entry.path to entry.size)
                                 TransferClient.ack(workingDesc, index, network = downloadNet())
-                                continue
+                                return FileOutcome.Done(entry.path, entry.size)
                             }
                         }
                     }
-                    // 1.0.23: if this name already exists in the
-                    // sender's folder, save as "name (1)", " (2)", …
-                    // instead of overwriting the earlier file.
-                    // The path shown in the list, with any (1) suffix.
+                    // 1.0.23: if this name already exists, save as
+                    // "name (1)", " (2)", … instead of overwriting.
                     val savedPath = dest.uniqueName(entry.path)
-                    var fileOk = false
-                    var lastError: String? = null
                     var attempts = 0
-                    while (attempts < 3 && !fileOk && !downloadCancelled.get()) {
+                    while (attempts < 3 && !downloadCancelled.get()) {
                         attempts++
                         attempt = attempts
-                        // 1.0.21: a transient blip must not burn all 3
-                        // attempts in one go. Give the network a second
-                        // to recover before retrying the same file.
+                        // 1.0.21: a transient blip must not burn all
+                        // 3 attempts in one go. Give the network a
+                        // second to recover before retrying.
                         if (attempts > 1) delay(1000)
                         withContext(Dispatchers.Main) {
                             phase = ReceivePhase.DOWNLOADING
                             reconnecting = false
-                            currentFile = entry.path
-                            currentFileIndex = index + 1
-                            currentFileTotal = entry.size
-                            currentFileDownloaded = 0L
+                            if (activeDownloads.none { it.index == index }) {
+                                activeDownloads.add(ActiveDownload(index, entry.path, 0L, entry.size))
+                            }
                         }
                         try {
                             // 2.2.15: stream straight into the
-                            // destination, internal or SD card. The
-                            // bytes land in a ".part" file and are
-                            // renamed to the final name only when
-                            // the hash checks out, so a bad or
-                            // interrupted transfer never leaves a
-                            // bad file behind — and the file is
-                            // written once, not twice. The old flow
-                            // downloaded to a temp file in the app's
-                            // internal cache and then copied it to
-                            // the destination, so a 700 MB file to
-                            // an SD card was written twice (once to
-                            // internal flash, once to the card),
-                            // which is what made it take 2-3
-                            // minutes. One write is the best balance
-                            // of speed, safety and convenience:
-                            // fast, hash-verified, atomic, and the
-                            // ".part" is cleaned up on its own.
+                            // destination. The bytes land in a ".part"
+                            // file and are renamed to the final name
+                            // only when the hash checks out.
                             val ok = dest.streamFile(savedPath, entry.sha256) { output ->
                                 TransferClient.downloadFileToStream(workingDesc, index, output, network = downloadNet()) { downloaded, total ->
-                                    val overall = totalDownloaded + downloaded
+                                    inFlight[index] = downloaded
+                                    val overall = totalDownloaded.get() + inFlight.values.sum()
                                     downloadedBytes = overall
-                                    currentFileDownloaded = downloaded
-                                    currentFileTotal = total
-                                    // 1.0.22: push the foreground-service
-                                    // notification, at most once a second.
-                                    // 1.0.24: the speed line rides the same
-                                    // throttle, so it updates once a second.
+                                    // The single-file display follows
+                                    // the batch's first file; the
+                                    // per-file card reads
+                                    // activeDownloads, updated here.
+                                    if (index + 1 == currentFileIndex) {
+                                        currentFileDownloaded = downloaded
+                                        currentFileTotal = total
+                                    }
+                                    val pos = activeDownloads.indexOfFirst { it.index == index }
+                                    if (pos >= 0) {
+                                        try {
+                                            activeDownloads[pos] = ActiveDownload(index, entry.path, downloaded, total)
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                    // 1.0.22 / 1.0.24: push the
+                                    // foreground-service notification
+                                    // and the speed line, at most
+                                    // once a second.
                                     val now = System.currentTimeMillis()
                                     if (now - lastServicePushMs >= 1000 || downloaded >= total) {
                                         lastServicePushMs = now
@@ -967,27 +1004,84 @@ fun ReceiveScreen(
                             if (!ok) {
                                 throw TransferClient.DownloadException("Hash mismatch for ${entry.path}")
                             }
-                            totalDownloaded += entry.size
-                            downloadedBytes = totalDownloaded
-                            completedIndices.add(index)
+                            inFlight.remove(index)
+                            activeDownloads.removeAll { it.index == index }
                             TransferClient.ack(workingDesc, index, network = downloadNet())
-                            fileOk = true
+                            return FileOutcome.Done(savedPath, entry.size)
                         } catch (e: Exception) {
-                            lastError = e.message
+                            // Retry (up to 3 attempts).
                         }
                     }
+                    inFlight.remove(index)
+                    activeDownloads.removeAll { it.index == index }
+                    return FileOutcome.Failed(entry.path)
+                }
+                // Apply one file's outcome to the shared lists. Runs
+                // on this thread only, after a batch (or a single
+                // large file) finishes. Returns false when the file
+                // failed all attempts, which stops the transfer.
+                fun applyOutcome(index: Int, outcome: FileOutcome): Boolean {
+                    when (outcome) {
+                        is FileOutcome.Done -> {
+                            completedIndices.add(index)
+                            totalDownloaded.addAndGet(outcome.size)
+                            downloadedBytes = totalDownloaded.get()
+                            importedList.add(outcome.savedPath)
+                            receivedFiles.add(outcome.savedPath to outcome.size)
+                            return true
+                        }
+                        is FileOutcome.Rejected -> {
+                            failedList.add(outcome.path)
+                            return true
+                        }
+                        is FileOutcome.Failed -> return false
+                    }
+                }
+                // 2.2.54: batch the downloads. Small files go up to
+                // 3 at a time; a large file goes alone (a batch of
+                // one is sequential, so the same code serves both).
+                var idx = 0
+                while (idx < manifest.files.size) {
                     if (downloadCancelled.get()) break
-                    if (fileOk) {
-                        importedList.add(savedPath)
-                        receivedFiles.add(savedPath to entry.size)
-                    } else {
-                        // All 3 attempts failed: the connection is
-                        // gone, not the file. Stop here and offer to
-                        // pair again and resume, instead of failing
-                        // the whole transfer.
+                    // 2.2.0: keep-alive. Two missed pings means the
+                    // sender is gone; stop here and offer to pair
+                    // again, instead of burning 3 attempts per file.
+                    if (keepAliveFailures.get() >= 2) {
                         disconnectedMidway = true
                         break
                     }
+                    val (batch, nextIdx) = nextDownloadBatch(
+                        manifest.files.map { it.size }, idx, completedIndices
+                    )
+                    if (batch.isEmpty()) { idx = nextIdx; continue }
+                    // The single-file display follows the first file
+                    // in the batch.
+                    withContext(Dispatchers.Main) {
+                        phase = ReceivePhase.DOWNLOADING
+                        reconnecting = false
+                        val first = manifest.files[batch[0]]
+                        currentFile = first.path
+                        currentFileIndex = batch[0] + 1
+                        currentFileTotal = first.size
+                        currentFileDownloaded = 0L
+                    }
+                    val outcomes = coroutineScope {
+                        batch.map { i -> async { downloadOneFile(i, manifest.files[i]) } }.awaitAll()
+                    }
+                    var batchFailed = false
+                    for ((k, outcome) in batch.zip(outcomes)) {
+                        if (!applyOutcome(k, outcome)) batchFailed = true
+                    }
+                    downloadedBytes = totalDownloaded.get() + inFlight.values.sum()
+                    if (batchFailed) {
+                        // All 3 attempts failed for a file: the
+                        // connection is gone, not the file. Stop
+                        // here and offer to pair again and resume,
+                        // instead of failing the whole transfer.
+                        disconnectedMidway = true
+                        break
+                    }
+                    idx = nextIdx
                 }
                 // 2.2.0: safe-disconnect drain (Quick Share). The files
                 // are all here; give the sender one final complete ack
@@ -1379,29 +1473,40 @@ fun ReceiveScreen(
                             )
                         }
                     }
-                    if (phase == ReceivePhase.DOWNLOADING && currentFile.isNotEmpty()) {
-                        Card {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    "File $currentFileIndex of $fileCount",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    truncateMiddle(currentFile),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1
-                                )
-                                if (currentFileTotal > 0) {
-                                    val filePct = (currentFileDownloaded * 100 / currentFileTotal).coerceIn(0, 100)
-                                    LinearProgressIndicator(
-                                        progress = { (currentFileDownloaded.toFloat() / currentFileTotal.toFloat()).coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth()
+                    // 2.2.54: one card per file currently downloading
+                    // (up to 3 at a time for small files), each with
+                    // its own progress bar. Falls back to the single
+                    // current-file card when the active list is empty.
+                    if (phase == ReceivePhase.DOWNLOADING) {
+                        val cards = if (activeDownloads.isNotEmpty()) {
+                            activeDownloads.toList()
+                        } else if (currentFile.isNotEmpty()) {
+                            listOf(ActiveDownload(currentFileIndex - 1, currentFile, currentFileDownloaded, currentFileTotal))
+                        } else emptyList()
+                        for (a in cards) {
+                            Card {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "File ${a.index + 1} of $fileCount",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        "${formatSize(currentFileDownloaded)} of ${formatSize(currentFileTotal)} ($filePct%)",
-                                        style = MaterialTheme.typography.bodyMedium
+                                        truncateMiddle(a.name),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1
                                     )
+                                    if (a.total > 0) {
+                                        val filePct = (a.downloaded * 100 / a.total).coerceIn(0, 100)
+                                        LinearProgressIndicator(
+                                            progress = { (a.downloaded.toFloat() / a.total.toFloat()).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Text(
+                                            "${formatSize(a.downloaded)} of ${formatSize(a.total)} ($filePct%)",
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -17,6 +17,9 @@ import com.aqua.bridge.transfer.TransferServer
 import com.aqua.bridge.transfer.isPathInside
 import com.aqua.bridge.transfer.sanitizeFolderName
 import com.aqua.bridge.transfer.uniqueDestination
+import com.aqua.bridge.ui.PARALLEL_DOWNLOADS
+import com.aqua.bridge.ui.SMALL_FILE_MAX_BYTES
+import com.aqua.bridge.ui.nextDownloadBatch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -313,5 +316,39 @@ class TransferPackageTest {
         assertEquals("192.168.49.1", d.host)
         assertEquals(2, d.fileCount)
         assertEquals(100L, d.totalBytes)
+    }
+
+    // 2.2.54: parallel downloads — small files batch up to 3 at a
+    // time, a large file goes alone, completed files are skipped.
+    @Test fun nextDownloadBatchGroupsThreeSmallFiles() {
+        val sizes = listOf(1_000L, 2_000L, 3_000L, 4_000L, 5_000L)
+        val (batch, next) = nextDownloadBatch(sizes, 0, emptySet())
+        assertEquals(listOf(0, 1, 2), batch)
+        assertEquals(3, next)
+        assertEquals(PARALLEL_DOWNLOADS, 3)
+    }
+
+    @Test fun nextDownloadBatchStopsBeforeLargeFile() {
+        val sizes = listOf(1_000L, 2_000L, SMALL_FILE_MAX_BYTES, 4_000L)
+        val (batch, next) = nextDownloadBatch(sizes, 0, emptySet())
+        assertEquals(listOf(0, 1), batch)
+        assertEquals(2, next)
+        val (batch2, next2) = nextDownloadBatch(sizes, next, emptySet())
+        assertEquals(listOf(2), batch2)
+        assertEquals(3, next2)
+    }
+
+    @Test fun nextDownloadBatchSkipsCompletedAndEndsAtLargeFile() {
+        val sizes = listOf(1_000L, 2_000L, 3_000L, SMALL_FILE_MAX_BYTES)
+        val (batch, next) = nextDownloadBatch(sizes, 0, setOf(0, 2))
+        assertEquals(listOf(1), batch)
+        assertEquals(3, next)
+    }
+
+    @Test fun nextDownloadBatchEmptyWhenAllDone() {
+        val sizes = listOf(1_000L, 2_000L)
+        val (batch, next) = nextDownloadBatch(sizes, 0, setOf(0, 1))
+        assertEquals(emptyList<Int>(), batch)
+        assertEquals(2, next)
     }
 }

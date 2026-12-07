@@ -157,6 +157,23 @@ fun saveDefaultTransferMode(context: Context, mode: DirectMode) {
         .apply()
 }
 
+// 2.2.54: the sender's default Wi-Fi Direct band, in MHz.
+// 5180 (5 GHz) is the default because that is the whole point
+// of Wi-Fi Direct speed; 2437 (2.4 GHz) is for a 2.4 GHz-only
+// receiver. Persisted, so the choice sticks between launches.
+// The band bar sets this; the QR dialog's manual switch only
+// changes the current group, not the default.
+fun loadDefaultBandMHz(context: Context): Int {
+    val prefs = context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE)
+    return if (prefs.getInt("default_band_mhz", 5180) == 2437) 2437 else 5180
+}
+
+fun saveDefaultBandMHz(context: Context, freqMHz: Int) {
+    context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE).edit()
+        .putInt("default_band_mhz", if (freqMHz == 2437) 2437 else 5180)
+        .apply()
+}
+
 // 2.2.20: the send session, hoisted to MainActivity so a transfer
 // survives navigation. Before this, every piece of send state
 // lived in SendScreen's remember, and the screen's onDispose
@@ -185,6 +202,11 @@ class SendState {
     val totalBytes = mutableStateOf(0L)
     val currentIndex = mutableStateOf(-1)
     val currentSent = mutableStateOf(0L)
+    // 2.2.54: bytes sent per file index, for the multi-card UI —
+    // one card per file currently downloading (up to 3 at a time
+    // for small files). Only indices with bytes in flight are in
+    // the map.
+    val sentByIndex = mutableStateOf<Map<Int, Long>>(emptyMap())
     val acked = mutableStateOf<Set<Int>>(emptySet())
     val speedText = mutableStateOf("")
     val disconnected = mutableStateOf(false)
@@ -193,12 +215,12 @@ class SendState {
     val switchingToP2p = mutableStateOf(false)
     val switchingToHotspot = mutableStateOf(false)
     // 2.2.52: the current P2P group's operating frequency in MHz
-    // (0 = unknown / not a P2P group), the band switch in
-    // progress, and the auto-downgrade watchdog that flips a
-    // 5 GHz group to 2.4 GHz when no receiver connects.
+    // (0 = unknown / not a P2P group) and the band switch in
+    // progress. 2.2.54: the auto-downgrade watchdog is gone — the
+    // band only changes when the sender taps the band bar or the
+    // QR dialog's switch, never on its own.
     val p2pFreqMHz = mutableStateOf(0)
     val switchingBand = mutableStateOf(false)
-    val bandWatchdogJob = mutableStateOf<Job?>(null)
     val bluetoothListening = mutableStateOf(false)
     val bluetoothStatus = mutableStateOf<String?>(null)
     val bluetoothListener = mutableStateOf<BluetoothHandshake.Listener?>(null)
@@ -233,10 +255,6 @@ fun stopSendSession(
     state.server.value = null
     hotspotManager.stop()
     p2pManager.stop()
-    // 2.2.52: stop the band watchdog too, so a cancelled session
-    // never downgrades a group that no longer exists.
-    state.bandWatchdogJob.value?.cancel()
-    state.bandWatchdogJob.value = null
     state.mode.value = null
     state.ssid.value = null
     state.isWindowsShare.value = false
@@ -299,6 +317,13 @@ fun SendScreen(
     // the QR shows first. Hotspot unless the sender picked Wi-Fi
     // Direct. Persisted, so the choice sticks between launches.
     var defaultMode by remember { mutableStateOf(loadDefaultTransferMode(context)) }
+    // 2.2.54: the sender's default Wi-Fi Direct band, in MHz
+    // (5180 = 5 GHz, 2437 = 2.4 GHz). The band bar below sets it,
+    // and every P2P group start uses it — the first start, the
+    // fallback, and the QR dialog's "Try Wi-Fi Direct". The QR
+    // dialog's manual band switch only changes the current group,
+    // not this default.
+    var defaultBandMHz by remember { mutableStateOf(loadDefaultBandMHz(context)) }
     var ssid by state.ssid
     // 1.0.20: Share to Windows. Same-Wi-Fi only, no hotspot or
     // Wi-Fi Direct: the PC cannot join the phone's hotspot by
@@ -314,6 +339,8 @@ fun SendScreen(
     // serving and how many bytes of it went out.
     var currentIndex by state.currentIndex
     var currentSent by state.currentSent
+    // 2.2.54: bytes sent per file index, for the multi-card UI.
+    var sentByIndex by state.sentByIndex
     // 1.0.22: the files the receiver confirmed, for the sent list,
     // and a throttle for the foreground-service progress push, so
     // a 3 GB file does not fire a startService per 8 KB chunk.
@@ -356,11 +383,9 @@ fun SendScreen(
     // group back to the hotspot.
     var switchingToHotspot by state.switchingToHotspot
     // 2.2.52: the band switch — the current P2P group's operating
-    // frequency, true while a band switch is running, and the
-    // auto-downgrade watchdog job.
+    // frequency, and true while a band switch is running.
     var p2pFreqMHz by state.p2pFreqMHz
     var switchingBand by state.switchingBand
-    var bandWatchdogJob by state.bandWatchdogJob
     // 2.1.0: Bluetooth handshake. The sender makes itself
     // discoverable and listens on RFCOMM; the receiver finds it,
     // connects, and the two swap addresses. True while listening,
@@ -933,7 +958,7 @@ fun SendScreen(
                 hotspotManager.start()
             } else {
                 hotspotManager.stop()
-                p2pManager.startGroup()
+                p2pManager.startGroup(defaultBandMHz)
             }
             descriptor = srv.descriptorFor(info)
             usedMode = first
@@ -947,7 +972,7 @@ fun SendScreen(
                     hotspotManager.start()
                 } else {
                     hotspotManager.stop()
-                    p2pManager.startGroup()
+                    p2pManager.startGroup(defaultBandMHz)
                 }
                 descriptor = srv.descriptorFor(info)
                 usedMode = second
@@ -1064,7 +1089,7 @@ fun SendScreen(
         scope.launch(Dispatchers.IO) {
             try {
                 hotspotManager.stop()
-                val info = p2pManager.startGroup()
+                val info = p2pManager.startGroup(defaultBandMHz)
                 val descriptor = srv.descriptorFor(info)
                 withContext(Dispatchers.Main) {
                     srv.shownHost = descriptor.host
@@ -1145,7 +1170,7 @@ fun SendScreen(
                 // Hotspot would not start: put the Wi-Fi Direct
                 // group back so the receiver still has a QR to scan.
                 try {
-                    val info = p2pManager.startGroup()
+                    val info = p2pManager.startGroup(defaultBandMHz)
                     val descriptor = srv.descriptorFor(info)
                     withContext(Dispatchers.Main) {
                         srv.shownHost = descriptor.host
@@ -1224,22 +1249,6 @@ fun SendScreen(
     // 2.2.52: the auto-downgrade watchdog. A 5 GHz group is
     // invisible to a 2.4 GHz-only receiver, and the sender cannot
     // know the receiver's band before the group exists. So after
-    // the QR has been up for 30s with no receiver connected, the
-    // sender recreates the group on 2.4 GHz and refreshes the QR.
-    // A capable receiver connects in seconds, so it never sees the
-    // downgrade; a 2.4 GHz-only receiver just scans the new code.
-    // The job is cancelled the moment a receiver connects or the
-    // transfer is cancelled, so it never fires mid-transfer.
-    fun startBandWatchdog() {
-        bandWatchdogJob?.cancel()
-        bandWatchdogJob = scope.launch {
-            delay(30_000)
-            if (phase == SendPhase.WAITING && mode == DirectMode.P2P && p2pFreqMHz >= 5000) {
-                switchBand(2437)
-            }
-        }
-    }
-
     fun startTransfer(windows: Boolean = false) {
         if (selected.isEmpty()) return
         isWindowsShare = windows
@@ -1337,10 +1346,6 @@ fun SendScreen(
                         payload = descriptor.toQrPayload()
                         expiresAt = expiry
                         phase = SendPhase.WAITING
-                        // 2.2.52: start the band watchdog — if no
-                        // receiver connects in 30s, a 5 GHz group
-                        // is recreated on 2.4 GHz.
-                        startBandWatchdog()
                         // 1.0.22: keep the transfer alive in the
                         // background from the moment the QR is up.
                         TransferService.start(context, sending = true)
@@ -1361,6 +1366,10 @@ fun SendScreen(
                 scope.launch {
                     srv.currentSent.collect { currentSent = it }
                 }
+                // 2.2.54: per-file sent bytes, for the multi-card UI.
+                scope.launch {
+                    srv.sentByIndexFlow.collect { sentByIndex = it }
+                }
                 scope.launch {
                     srv.ackedIndicesFlow.collect { acked = it }
                 }
@@ -1372,10 +1381,6 @@ fun SendScreen(
                                 disconnected = false
                                 showDisconnectDialog = false
                                 showQrAgain = false
-                                // 2.2.52: a receiver connected, so the
-                                // band watchdog stands down.
-                                bandWatchdogJob?.cancel()
-                                bandWatchdogJob = null
                                 // 2.2.15: first download marks the
                                 // start, for the You tab's time.
                                 // A resume keeps the original start,
@@ -1546,24 +1551,34 @@ fun SendScreen(
                         )
                     }
                 }
-                val current = selected.getOrNull(currentIndex)
-                if (current != null) {
+                // 2.2.54: one card per file currently being sent
+                // (up to 3 at a time for small files), each with its
+                // own progress bar. Falls back to the single current
+                // file when the per-file map is empty.
+                val activeCards = if (sentByIndex.isNotEmpty()) {
+                    sentByIndex.keys.sorted()
+                } else if (currentIndex >= 0) {
+                    listOf(currentIndex)
+                } else emptyList()
+                for (i in activeCards) {
+                    val current = selected.getOrNull(i) ?: continue
+                    val sent = sentByIndex[i] ?: currentSent
                     Card {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                "File ${currentIndex + 1} of ${selected.size}",
+                                "File ${i + 1} of ${selected.size}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(current.relativePath, style = MaterialTheme.typography.titleMedium)
                             if (current.size > 0) {
-                                val filePct = (currentSent * 100 / current.size).coerceIn(0, 100)
+                                val filePct = (sent * 100 / current.size).coerceIn(0, 100)
                                 LinearProgressIndicator(
-                                    progress = { (currentSent.toFloat() / current.size.toFloat()).coerceIn(0f, 1f) },
+                                    progress = { (sent.toFloat() / current.size.toFloat()).coerceIn(0f, 1f) },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Text(
-                                    "${formatSize(currentSent)} of ${formatSize(current.size)} ($filePct%)",
+                                    "${formatSize(sent)} of ${formatSize(current.size)} ($filePct%)",
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             }
@@ -1886,6 +1901,46 @@ fun SendScreen(
                         color = if (defaultMode == DirectMode.P2P) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+            // 2.2.54: the default Wi-Fi Direct band. Shown when the
+            // transfer is Wi-Fi Direct, and when it is Auto — Auto
+            // may pick Wi-Fi Direct, so the band matters there too,
+            // and the label says so. Hotspot has no band, so the row
+            // is hidden. The choice is the default for every new
+            // P2P group and sticks between launches.
+            if (defaultMode == DirectMode.P2P || defaultMode == DirectMode.AUTO) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        if (defaultMode == DirectMode.AUTO) "Frequency Band (Wi-Fi Direct only):"
+                        else "Frequency Band:",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    TextButton(onClick = {
+                        defaultBandMHz = 5180
+                        saveDefaultBandMHz(context, 5180)
+                    }) {
+                        Text(
+                            "5 GHz",
+                            color = if (defaultBandMHz == 5180) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = {
+                        defaultBandMHz = 2437
+                        saveDefaultBandMHz(context, 2437)
+                    }) {
+                        Text(
+                            "2.4 GHz",
+                            color = if (defaultBandMHz == 2437) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
