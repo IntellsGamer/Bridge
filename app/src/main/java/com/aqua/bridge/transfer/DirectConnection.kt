@@ -120,7 +120,7 @@ fun autoTransportOrder(
  * to also ask for usable 5 GHz channels: `getUsableChannels` (API
  * 30+) returns an empty list on a 2.4 GHz-only phone, even when the
  * chipset check says true. So: chipset support AND at least one
- * usable 5 GHz channel in P2P group-owner / SoftAP mode. If the
+ * usable 5 GHz channel in Wi-Fi Direct GO / SoftAP mode. If the
  * channel list cannot be read (permission, location off), fall back
  * to the chipset check alone.
  *
@@ -130,6 +130,10 @@ fun autoTransportOrder(
  * Send screen remembers it while it is shown), then re-checked on
  * the next share.
  */
+// WifiScanner.WIFI_BAND_5_GHZ_WITH_DFS is hidden from the public
+// SDK; its value is 6. 5 GHz must include DFS for getUsableChannels.
+private const val WIFI_BAND_5_GHZ_WITH_DFS = 6
+
 fun supports5GHzP2p(context: Context): Boolean {
     val wifiManager = try {
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -140,8 +144,8 @@ fun supports5GHzP2p(context: Context): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         try {
             val channels = wifiManager.getUsableChannels(
-                android.net.wifi.WifiScanner.WIFI_BAND_5_GHZ_WITH_DFS,
-                android.net.wifi.WifiAvailableChannel.OP_MODE_P2P_GO or
+                WIFI_BAND_5_GHZ_WITH_DFS,
+                android.net.wifi.WifiAvailableChannel.OP_MODE_WIFI_DIRECT_GO or
                     android.net.wifi.WifiAvailableChannel.OP_MODE_SAP
             )
             // A readable, non-empty list is the answer: 5 GHz is
