@@ -329,13 +329,14 @@ fun SendScreen(
     // A 2.4 GHz-only phone (Nokia G20) reports false here; on it
     // the 5 GHz option is greyed out in the band bar and in the
     // QR dialog, and the saved default is forced to 2.4 GHz.
-    // 2.2.57: the API check alone is not enough — the G20's chip
-    // reports 5 GHz even though it cannot host a 5 GHz group — so
-    // this also honours a persisted flag set when a group requested
-    // on 5 GHz actually comes up on 2.4 GHz. Read fresh on every
-    // recomposition (not remembered) so the flag takes effect as
-    // soon as a group falls back, without relaunching.
-    val supports5GHz = supports5GHzP2p(context)
+    // 2.2.58: the check is getUsableChannels (usable 5 GHz
+    // channels), not just the chipset flag. Remembered for this
+    // share session: the channels can only be read when the
+    // permissions are granted, so the result is locked while this
+    // screen is shown and re-checked fresh on the next share.
+    val supports5GHz = remember {
+        supports5GHzP2p(context)
+    }
     // 2.2.54: the sender's default Wi-Fi Direct band, in MHz
     // (5180 = 5 GHz, 2437 = 2.4 GHz). The band bar below sets it,
     // and every P2P group start uses it — the first start, the

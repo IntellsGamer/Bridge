@@ -115,27 +115,6 @@ fun autoTransportOrder(
  * 2.2.57: whether this phone can host a 5 GHz P2P group.
  *
  * `WifiManager.is5GHzBandSupported` alone is not reliable for this:
- * it reports whether the Wi-Fi radio supports 5 GHz, and on some
- * 2.4 GHz-only phones (Nokia G20) it still returns true — the chip
- * reports the band even though the phone cannot host a 5 GHz group.
- * So Bridge also watches what actually happens: when a group is
- * requested on 5 GHz but the OS brings it up on 2.4 GHz, that is
- * proof the phone cannot host 5 GHz, and the flag is persisted.
- * A later group that does come up on 5 GHz clears the flag again,
- * so a one-off fallback (radar, interference) does not stick.
- */
-private const val PREF_P2P_5GHZ_FAILED = "p2p_5ghz_failed"
-
-fun loadP2p5ghzFailed(context: Context): Boolean =
-    context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE)
-        .getBoolean(PREF_P2P_5GHZ_FAILED, false)
-
-fun saveP2p5ghzFailed(context: Context, failed: Boolean) {
-    context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE).edit()
-        .putBoolean(PREF_P2P_5GHZ_FAILED, failed)
-        .apply()
-}
-
 /** Can this phone host a 5 GHz P2P group.
  *
  * 2.2.58: the real check. `is5GHzBandSupported` alone lies on some
@@ -147,12 +126,13 @@ fun saveP2p5ghzFailed(context: Context, failed: Boolean) {
  * chipset check says true. So: chipset support AND at least one
  * usable 5 GHz channel in P2P group-owner / SoftAP mode. If the
  * channel list cannot be read (permission, location off), fall back
- * to the chipset check plus the learned flag below.
+ * to the chipset check alone.
  *
- * The learned flag is kept as a backstop: if a group requested on
- * 5 GHz actually comes up on 2.4 GHz, that proves the phone cannot
- * host 5 GHz, and 5 GHz stays off even if the channel list was
- * unreadable. A later group that does come up on 5 GHz clears it.
+ * No persistent flag: a group that fell back to 2.4 GHz once must
+ * not lock 5 GHz off forever. The check runs fresh every time a
+ * share starts, and the result is held only for that share (the
+ * Send screen remembers it while it is shown), then re-checked on
+ * the next share.
  */
 fun supports5GHzP2p(context: Context): Boolean {
     val wifiManager = try {
@@ -172,11 +152,11 @@ fun supports5GHzP2p(context: Context): Boolean {
             // usable. An empty list means no usable 5 GHz channels.
             return channels.isNotEmpty()
         } catch (_: Exception) {
-            // Permission, location off, or unsupported: fall through
-            // to the chipset check + learned flag.
+            // Permission, location off, or unsupported: fall back
+            // to the chipset check alone.
         }
     }
-    return !loadP2p5ghzFailed(context)
+    return true
 }
 
 data class DirectNetworkInfo(
@@ -609,19 +589,6 @@ class WifiDirectManager(context: Context) {
         // 2.2.50: the live operating frequency. Do not trust the
         // requested value — the OS may pick another channel.
         val freqMHz = group.frequency
-        // 2.2.57: learn whether this phone can actually host 5 GHz.
-        // If 5 GHz was requested but the group came up on 2.4 GHz,
-        // the phone cannot host 5 GHz — persist that so the 5 GHz
-        // option is greyed out from now on. If it did come up on
-        // 5 GHz, clear the flag again (a one-off fallback must not
-        // stick).
-        if (effectiveFreqMHz >= 5000 && freqMHz > 0) {
-            try {
-                saveP2p5ghzFailed(appContext, freqMHz < 5000)
-            } catch (_: Exception) {
-                // A failed flag write must never break the transfer.
-            }
-        }
         if (ssid.isNullOrBlank() || pass.isNullOrBlank()) {
             stop()
             throw DirectConnectionException("Wi-Fi Direct group gave no network name")
