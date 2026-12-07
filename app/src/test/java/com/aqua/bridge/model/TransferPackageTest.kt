@@ -171,21 +171,29 @@ class TransferPackageTest {
         // whenever it exists — faster on both bands, and by more on
         // 5 GHz — and the hotspot is the fallback. Without P2P the
         // hotspot is the only choice, so it goes first.
+        // 2.2.51: the SDK level is passed in, because plain JUnit
+        // reports Build.VERSION.SDK_INT as 0 and the 2.2.46
+        // Android 12-and-below rule would fire in every test.
+        // 2.2.46: Android 12 and below use the hotspot in Auto.
         assertEquals(
             listOf(DirectMode.P2P, DirectMode.HOTSPOT),
-            autoTransportOrder(supports5GHz = true, p2pAvailable = true)
+            autoTransportOrder(supports5GHz = true, p2pAvailable = true, sdkInt = 34)
         )
         assertEquals(
             listOf(DirectMode.P2P, DirectMode.HOTSPOT),
-            autoTransportOrder(supports5GHz = false, p2pAvailable = true)
+            autoTransportOrder(supports5GHz = false, p2pAvailable = true, sdkInt = 34)
         )
         assertEquals(
             listOf(DirectMode.HOTSPOT, DirectMode.P2P),
-            autoTransportOrder(supports5GHz = true, p2pAvailable = false)
+            autoTransportOrder(supports5GHz = true, p2pAvailable = false, sdkInt = 34)
         )
         assertEquals(
             listOf(DirectMode.HOTSPOT, DirectMode.P2P),
-            autoTransportOrder(supports5GHz = false, p2pAvailable = false)
+            autoTransportOrder(supports5GHz = false, p2pAvailable = false, sdkInt = 34)
+        )
+        assertEquals(
+            listOf(DirectMode.HOTSPOT, DirectMode.P2P),
+            autoTransportOrder(supports5GHz = true, p2pAvailable = true, sdkInt = 31)
         )
     }
 

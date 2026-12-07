@@ -86,13 +86,22 @@ fun directTransportOrder(defaultMode: DirectMode): List<DirectMode> =
  * supports it. The hotspot gets a point for always being
  * available. The higher score goes first; the other is the
  * fallback when the first fails. */
-fun autoTransportOrder(supports5GHz: Boolean, p2pAvailable: Boolean): List<DirectMode> {
+fun autoTransportOrder(
+    supports5GHz: Boolean,
+    p2pAvailable: Boolean,
+    // 2.2.51: the SDK level is a parameter (defaulting to the real
+    // one) so unit tests can exercise both branches. In plain JUnit
+    // Build.VERSION.SDK_INT is 0, which the old code read directly —
+    // so the 2.2.46 Android 12-and-below rule fired in every test
+    // and the P2P-first branch was untestable.
+    sdkInt: Int = Build.VERSION.SDK_INT
+): List<DirectMode> {
     // 2.2.46: Android 12 and below use the hotspot in Auto. Wi-Fi Direct
     // on those versions is slow to discover, slow to join, and drops
     // mid-transfer (measured on the Tab A and the Nokia G20); the hotspot
     // is slower on paper but actually finishes the transfer. P2P stays
     // the fallback if the hotspot fails to start.
-    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S) {
+    if (sdkInt <= Build.VERSION_CODES.S) {
         return listOf(DirectMode.HOTSPOT, DirectMode.P2P)
     }
     val directScore = (if (p2pAvailable) 2 else 0) +

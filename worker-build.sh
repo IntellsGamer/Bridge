@@ -19,6 +19,16 @@ APK=app/build/outputs/apk/release/app-release.apk
 
 echo "=== BUILD (farm worker, $(hostname)) ==="
 START=$(date +%s)
+
+echo "=== UNIT TESTS ==="
+# 2.2.51: tests run on the VM now. They cannot run in the local
+# sandbox (44/44 fail with NoClassDefFoundError — the sandbox
+# blocks the Gradle daemon's loopback connection), but the farm
+# workers have a working daemon, so the tests gate the build here.
+# A failing test fails the job: no APK ships from a red build.
+$GRADLE testReleaseUnitTest --max-workers=2 --console=plain -Dorg.gradle.jvmargs= -Dkotlin.daemon.enabled=true || { echo TESTS-FAILED; exit 1; }
+echo "TESTS-OK"
+
 $GRADLE assembleRelease --max-workers=2 --console=plain -Dorg.gradle.jvmargs= -Dkotlin.daemon.enabled=true || { echo BUILD-FAILED; exit 1; }
 END=$(date +%s)
 echo "BUILD-TIME-SECONDS: $((END-START))"
