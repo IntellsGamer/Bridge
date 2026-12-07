@@ -1655,10 +1655,22 @@ fun SendScreen(
                 OutlinedButton(onClick = { cancelTransfer() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel transfer") }
             }
         } else {
-        Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+        // 2.2.59: the picker is a LazyColumn, not a scrolling
+        // Column — picking a folder with hundreds of files no
+        // longer composes every card and thumbnail at once and
+        // stutters a low-end phone like the Nokia G20. The header
+        // is one item whose content sits in a Column with the same
+        // 12dp gaps the old scrolling Column had — without it the
+        // title, buttons and count stack with no gap and the
+        // spacing looks broken (the 2.2.52 lesson).
+        val pickingLocked = scanning || phase == SendPhase.PREPARING || phase == SendPhase.COMPLETED
+        val groups = selected.groupBy { it.relativePath.substringBefore("/") }
+        LazyColumn(
+            modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+        item {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Bridge", style = MaterialTheme.typography.headlineMedium)
         Text(
             "Move files phone to phone, no internet, no account. Pick files or folders, add more again, duplicates are skipped, then show the QR.",
@@ -1701,7 +1713,6 @@ fun SendScreen(
         // now would leave the finished screen describing files
         // that are no longer there. Tapping "Send more files"
         // goes back to picking and unlocks everything.
-        val pickingLocked = scanning || phase == SendPhase.PREPARING || phase == SendPhase.COMPLETED
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1731,12 +1742,15 @@ fun SendScreen(
                 TextButton(onClick = { onSelectedChange(emptyList()); skipped = 0 }, enabled = phase != SendPhase.PREPARING && phase != SendPhase.COMPLETED) { Text("Clear") }
             }
         }
+        } // end of the header Column
+        } // end of the header item
 
         // 1.0.6: a picked folder shows as one folder row, not one
         // card per file. Files sharing a top folder group together;
         // a lone file still shows on its own row.
-        val groups = selected.groupBy { it.relativePath.substringBefore("/") }
-        for ((folder, files) in groups) {
+        items(groups.entries.toList(), key = { (folder, files) ->
+            if (files.size == 1) files[0].key else "folder:$folder"
+        }) { (folder, files) ->
             if (files.size == 1) {
                 val item = files[0]
                 Card {
@@ -1802,15 +1816,34 @@ fun SendScreen(
                     }
                 }
             }
-        }
+        } // end of items
 
         if (scanning) {
+            item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(24.dp))
                 Text("Scanning… $scannedCount files found")
                 TextButton(onClick = { scanCancelled.set(true) }) { Text("Cancel") }
             }
+            }
         }
+
+        error?.let {
+            item { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        }
+
+        if (phase == SendPhase.COMPLETED) {
+            item {
+            Text(
+                if (isWindowsShare) "Sent. All files were downloaded by the PC."
+                else "Sent. All files were downloaded by the other phone.",
+                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary
+            )
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+        } // end of the LazyColumn
 
         // 1.0.8: the requirements card is an overlay over the layout,
         // not a row in the scroll, with a close button.
@@ -1852,21 +1885,6 @@ fun SendScreen(
                     }
                 }
             }
-        }
-
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        }
-
-        if (phase == SendPhase.COMPLETED) {
-            Text(
-                if (isWindowsShare) "Sent. All files were downloaded by the PC."
-                else "Sent. All files were downloaded by the other phone.",
-                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary
-            )
-        }
-
-        Spacer(Modifier.height(16.dp))
         }
 
         // Bottom bar, always visible: the send button never scrolls away.
