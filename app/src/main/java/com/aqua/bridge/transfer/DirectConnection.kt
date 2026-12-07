@@ -142,6 +142,20 @@ private fun loadNo5GHz(context: Context): Boolean =
     context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE)
         .getBoolean(PREF_NO_5GHZ, false)
 
+/** The saved 5 GHz answer, with no channel check. Safe to read
+ * anywhere, including on app open — it never touches Wi-Fi, so
+ * it cannot crash. */
+fun savedSupports5GHz(context: Context): Boolean = !loadNo5GHz(context)
+
+/** Whether Wi-Fi is on. The channel check is meaningless with
+ * Wi-Fi off, so it is skipped then. */
+fun isWifiEnabled(context: Context): Boolean = try {
+    val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    wifiManager?.isWifiEnabled == true
+} catch (_: Throwable) {
+    false
+}
+
 private fun saveNo5GHz(context: Context, no5GHz: Boolean) {
     context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE).edit()
         .putBoolean(PREF_NO_5GHZ, no5GHz)

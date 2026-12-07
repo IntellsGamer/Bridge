@@ -97,6 +97,8 @@ import com.aqua.bridge.transfer.DirectNetworkHelper
 import com.aqua.bridge.transfer.LocalHotspotManager
 import com.aqua.bridge.transfer.QrCode
 import com.aqua.bridge.transfer.SpeedMeter
+import com.aqua.bridge.transfer.isWifiEnabled
+import com.aqua.bridge.transfer.savedSupports5GHz
 import com.aqua.bridge.transfer.supports5GHzP2p
 import com.aqua.bridge.transfer.TransferStats
 import com.aqua.bridge.transfer.TransferDescriptor
@@ -336,11 +338,12 @@ fun SendScreen(
     // channels), not just the chipset flag. The result is saved:
     // finding no 5 GHz remembers it, but every new share checks
     // again fresh, and finding a channel then unlocks 5 GHz.
-    // Remembered for this share session, so it is locked while
-    // this screen is shown and re-checked on the next share.
-    val supports5GHz = remember {
-        supports5GHzP2p(context)
-    }
+    // 2.2.62: the check NEVER runs on app open — it used to run
+    // here in remember and crashed the app before the UI opened
+    // on phones without that call. This starts from the SAVED
+    // answer only. The fresh check runs in startTransfer, only
+    // when a send is actually initiated and only with Wi-Fi on.
+    var supports5GHz by remember { mutableStateOf(savedSupports5GHz(context)) }
     // 2.2.54: the sender's default Wi-Fi Direct band, in MHz
     // (5180 = 5 GHz, 2437 = 2.4 GHz). The band bar below sets it,
     // and every P2P group start uses it — the first start, the
@@ -957,8 +960,10 @@ fun SendScreen(
         var directError: String? = null
         // 2.2.13: Auto rates the phone and picks the fastest
         // transport for it; a fixed default uses its own order.
+        // 2.2.62: uses the state refreshed at send initiation,
+        // not a fresh channel call here.
         val order = if (defaultMode == DirectMode.AUTO) {
-            autoTransportOrder(supports5GHzP2p(context), p2pManager.isAvailable())
+            autoTransportOrder(supports5GHz, p2pManager.isAvailable())
         } else {
             directTransportOrder(defaultMode)
         }
@@ -1294,6 +1299,15 @@ fun SendScreen(
         }
         missingRequirements = emptyList()
         showRequirementsDialog = false
+        // 2.2.62: fresh 5 GHz channel check, only now that a send
+        // is actually starting — never on app open, and never with
+        // Wi-Fi off (the requirements check above already ensures
+        // it is on). Updates the saved answer and forces the
+        // default band to 2.4 GHz when this phone has no 5 GHz.
+        if (isWifiEnabled(context)) {
+            supports5GHz = supports5GHzP2p(context)
+            if (!supports5GHz) defaultBandMHz = 2437
+        }
         phase = SendPhase.PREPARING
         error = null
         directWarning = null
