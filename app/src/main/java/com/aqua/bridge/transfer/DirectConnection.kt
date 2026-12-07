@@ -622,17 +622,16 @@ class P2pClient(context: Context) {
      * the group join. If the direct connect fails (group not up
      * yet), fall back to discovery and retry once the peer appears.
      *
-     * 2.2.44: when an SSID + passphrase are given (API 29+), the
-     * first attempt joins by those credentials instead of the MAC
-     * address (Bada's route) — the SSID is visible in the Wi-Fi
-     * list long before the peer appears in a discovery scan. The
-     * MAC direct connect stays as the fallback.
+     * 2.2.47: the 2.2.44 credential join is gone. It connected, but
+     * it did not promote the group to the phone's active Wi-Fi (no
+     * Wi-Fi icon), so the transfer crawled and dropped mid-transfer
+     * — every version since 2.2.44 made it worse. Back to the MAC
+     * direct connect first, the 2.2.33 behaviour that made Android
+     * 17 instant, with the 2.2.43 retries kept.
      */
     @SuppressLint("MissingPermission")
     suspend fun connect(
         deviceAddress: String,
-        ssid: String? = null,
-        passphrase: String? = null,
         timeoutMs: Long = 30_000
     ): String {
         val mgr = manager
@@ -661,33 +660,17 @@ class P2pClient(context: Context) {
                     var directRetriesLeft = 3
                     var retryHandler: android.os.Handler? = null
                     var retryRunnable: Runnable? = null
-                    // 2.2.44: credential join first (Bada's route,
-                    // API 29+). Join the group by its SSID +
-                    // passphrase instead of the peer's MAC address:
-                    // the SSID shows up in the Wi-Fi list long
-                    // before the peer appears in a P2P discovery
-                    // scan, so this removes discovery from the
-                    // connect path entirely. Falls back to the MAC
-                    // direct connect below (2.2.33, kept intact)
-                    // if it fails or is unavailable.
-                    var useCredentials = android.os.Build.VERSION.SDK_INT >=
-                        android.os.Build.VERSION_CODES.Q &&
-                        !ssid.isNullOrBlank() && !passphrase.isNullOrBlank()
                     fun startConnect() {
                         if (connectStarted) return
                         connectStarted = true
-                        val config = if (useCredentials) {
-                            WifiP2pConfig.Builder()
-                                .setNetworkName(ssid!!)
-                                .setPassphrase(passphrase!!)
-                                .enablePersistentMode(false)
-                                .build()
-                                .apply { wps.setup = WpsInfo.PBC }
-                        } else {
-                            WifiP2pConfig().apply {
-                                this.deviceAddress = deviceAddress
-                                wps.setup = WpsInfo.PBC
-                            }
+                        // 2.2.47: MAC direct connect only (2.2.33).
+                        // The 2.2.44 credential join is reverted: it
+                        // connected but never promoted the group to
+                        // the phone's active Wi-Fi, so the transfer
+                        // crawled and dropped.
+                        val config = WifiP2pConfig().apply {
+                            this.deviceAddress = deviceAddress
+                            wps.setup = WpsInfo.PBC
                         }
                         mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
                             override fun onSuccess() {
@@ -696,19 +679,7 @@ class P2pClient(context: Context) {
                             }
 
                             override fun onFailure(reason: Int) {
-                                if (useCredentials) {
-                                    // Credential join failed — fall
-                                    // back to the MAC direct connect
-                                    // (2.2.33). The MAC attempts keep
-                                    // their own retry budget below.
-                                    useCredentials = false
-                                    connectStarted = false
-                                    retryHandler = android.os.Handler(android.os.Looper.getMainLooper())
-                                    retryRunnable = Runnable {
-                                        if (cont.isActive && !connectStarted) startConnect()
-                                    }
-                                    retryRunnable?.let { retryHandler?.postDelayed(it, 1000) }
-                                } else if (!directFailed && directRetriesLeft > 0) {
+                                if (!directFailed && directRetriesLeft > 0) {
                                     // Retry the direct connect after
                                     // 2s — the group may not be
                                     // beaconing yet. Discovery keeps

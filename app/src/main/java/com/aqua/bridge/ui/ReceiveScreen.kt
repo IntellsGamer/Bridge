@@ -1136,11 +1136,10 @@ fun ReceiveScreen(
                 val isP2p = DirectMode.fromWire(desc.mode) == DirectMode.P2P
                 if (isP2p && p2pAddr != null) {
                     try {
-                        // 2.2.44: pass the SSID + passphrase so the
-                        // receiver can try the credential join first
-                        // (Bada's route) before the MAC direct
-                        // connect. Both come from the QR.
-                        val goIp = p2pClient.connect(p2pAddr, desc.ssid, desc.hotspotPass, 30_000)
+                        // 2.2.47: MAC direct connect only — the
+                        // 2.2.44 credential join is reverted. The
+                        // SSID + passphrase no longer go to connect().
+                        val goIp = p2pClient.connect(p2pAddr, 30_000)
                         // 2.2.46: resolve the P2P network itself and
                         // pin the download to it (see downloadNet).
                         val p2pNet = p2pClient.p2pNetwork()
