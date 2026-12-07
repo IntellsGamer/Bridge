@@ -330,10 +330,11 @@ fun SendScreen(
     // the 5 GHz option is greyed out in the band bar and in the
     // QR dialog, and the saved default is forced to 2.4 GHz.
     // 2.2.58: the check is getUsableChannels (usable 5 GHz
-    // channels), not just the chipset flag. Remembered for this
-    // share session: the channels can only be read when the
-    // permissions are granted, so the result is locked while this
-    // screen is shown and re-checked fresh on the next share.
+    // channels), not just the chipset flag. The result is saved:
+    // finding no 5 GHz remembers it, but every new share checks
+    // again fresh, and finding a channel then unlocks 5 GHz.
+    // Remembered for this share session, so it is locked while
+    // this screen is shown and re-checked on the next share.
     val supports5GHz = remember {
         supports5GHzP2p(context)
     }

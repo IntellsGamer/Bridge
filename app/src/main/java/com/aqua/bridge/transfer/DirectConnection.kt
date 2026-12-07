@@ -11,6 +11,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkInfo
 import android.net.NetworkRequest
+import android.net.wifi.WifiAvailableChannel
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.net.wifi.WpsInfo
@@ -120,43 +121,61 @@ fun autoTransportOrder(
  * to also ask for usable 5 GHz channels: `getUsableChannels` (API
  * 30+) returns an empty list on a 2.4 GHz-only phone, even when the
  * chipset check says true. So: chipset support AND at least one
- * usable 5 GHz channel in Wi-Fi Direct GO / SoftAP mode. If the
- * channel list cannot be read (permission, location off), fall back
- * to the chipset check alone.
+ * usable 5 GHz channel in Wi-Fi Direct GO / SoftAP mode.
  *
- * No persistent flag: a group that fell back to 2.4 GHz once must
- * not lock 5 GHz off forever. The check runs fresh every time a
- * share starts, and the result is held only for that share (the
- * Send screen remembers it while it is shown), then re-checked on
- * the next share.
+ * The result is SAVED (bridge_prefs): when a check finds no 5 GHz,
+ * that is remembered so the option stays greyed out. But it is NOT
+ * locked forever — the check runs fresh every time a share starts,
+ * and if a later share finds a 5 GHz channel, the saved flag is
+ * cleared and 5 GHz is offered again (unlock). While a share is
+ * running the result is held (the Send screen remembers it), and
+ * it is re-checked on the next share. If the channels cannot be
+ * read (permission, location off), the saved value is used.
  */
 // WifiScanner.WIFI_BAND_5_GHZ_WITH_DFS is hidden from the public
 // SDK; its value is 6. 5 GHz must include DFS for getUsableChannels.
 private const val WIFI_BAND_5_GHZ_WITH_DFS = 6
+
+private const val PREF_NO_5GHZ = "no_5ghz"
+
+private fun loadNo5GHz(context: Context): Boolean =
+    context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE)
+        .getBoolean(PREF_NO_5GHZ, false)
+
+private fun saveNo5GHz(context: Context, no5GHz: Boolean) {
+    context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE).edit()
+        .putBoolean(PREF_NO_5GHZ, no5GHz)
+        .apply()
+}
 
 fun supports5GHzP2p(context: Context): Boolean {
     val wifiManager = try {
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     } catch (_: Exception) {
         null
-    } ?: return false
-    if (wifiManager.is5GHzBandSupported != true) return false
+    } ?: return !loadNo5GHz(context)
+    if (wifiManager.is5GHzBandSupported != true) {
+        saveNo5GHz(context, true)
+        return false
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         try {
             val channels = wifiManager.getUsableChannels(
                 WIFI_BAND_5_GHZ_WITH_DFS,
-                android.net.wifi.WifiAvailableChannel.OP_MODE_WIFI_DIRECT_GO or
-                    android.net.wifi.WifiAvailableChannel.OP_MODE_SAP
+                WifiAvailableChannel.OP_MODE_WIFI_DIRECT_GO or
+                    WifiAvailableChannel.OP_MODE_SAP
             )
-            // A readable, non-empty list is the answer: 5 GHz is
-            // usable. An empty list means no usable 5 GHz channels.
-            return channels.isNotEmpty()
+            val supports = channels.isNotEmpty()
+            // Save the result. Finding 5 GHz now clears a previously
+            // saved "no 5 GHz" (unlock); finding none saves it.
+            saveNo5GHz(context, !supports)
+            return supports
         } catch (_: Exception) {
-            // Permission, location off, or unsupported: fall back
-            // to the chipset check alone.
+            // Channels unreadable: keep the saved value.
+            return !loadNo5GHz(context)
         }
     }
-    return true
+    return !loadNo5GHz(context)
 }
 
 data class DirectNetworkInfo(
@@ -454,7 +473,7 @@ class WifiDirectManager(context: Context) {
         // enough that the next createGroup could hit a radio still in
         // flux and fail with ERROR instead of BUSY.
         delay(1000)
-        val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+        val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wifiManager != null && !wifiManager.isWifiEnabled) {
             try {
                 @Suppress("DEPRECATION")
