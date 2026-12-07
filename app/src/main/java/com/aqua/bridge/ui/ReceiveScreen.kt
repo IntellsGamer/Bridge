@@ -1,0 +1,1865 @@
+package com.aqua.bridge.ui
+
+import android.Manifest
+import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import com.aqua.bridge.model.connectFailureMessage
+import com.aqua.bridge.model.formatSize
+import com.aqua.bridge.model.formatSpeedLine
+import com.aqua.bridge.model.truncateMiddle
+import com.aqua.bridge.model.truncatePath
+import com.aqua.bridge.transfer.ApkInstaller
+import com.aqua.bridge.transfer.BluetoothHandshake
+import com.aqua.bridge.transfer.BluetoothHello
+import com.aqua.bridge.transfer.DirectConnectionException
+import com.aqua.bridge.transfer.DirectMode
+import com.aqua.bridge.transfer.DirectNetworkJoiner
+import com.aqua.bridge.transfer.P2pClient
+import com.aqua.bridge.transfer.PackageManifest
+import com.aqua.bridge.transfer.QrCode
+import com.aqua.bridge.transfer.ReceiveLocation
+import com.aqua.bridge.transfer.SpeedMeter
+import com.aqua.bridge.transfer.TransferClient
+import com.aqua.bridge.transfer.TransferDescriptor
+import com.aqua.bridge.transfer.TransferService
+import com.aqua.bridge.transfer.bluetoothPermissions
+import com.aqua.bridge.transfer.TransferStats
+import com.aqua.bridge.transfer.localIpv4Addresses
+import com.aqua.bridge.transfer.manifestCandidates
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.common.InputImage
+import androidx.camera.core.ImageProxy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+enum class ReceivePhase { SCANNING, JOINING, CONNECTING, DOWNLOADING, VERIFYING, DONE, FAILED }
+
+/**
+ * 1.0.24: open a received file in the app that handles it. The
+ * file lives in Downloads, so it goes through the FileProvider
+ * (a file:// URI is refused on Android 7+). No handler, no crash:
+ * a toast says so instead.
+ */
+/**
+ * Open a received file. On an SD card tree the file is opened by
+ * its DocumentFile URI; on a plain path it goes through the
+ * FileProvider, as before. [dest] is the sender folder the file
+ * landed in; [destDir] is its display path, used only for the
+ * plain-path case.
+ */
+private fun openReceivedFile(
+    context: android.content.Context,
+    dest: com.aqua.bridge.transfer.ReceiveDest?,
+    destDir: String,
+    path: String
+) {
+    // 2.2.15: a tree (SD card) has a content URI for the file.
+    val treeUri = dest?.openUri(path)
+    if (treeUri != null) {
+        val mime = android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(path.substringAfterLast('.', "").lowercase()) ?: "*/*"
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setDataAndType(treeUri, mime)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(context, "No app can open this file", android.widget.Toast.LENGTH_SHORT).show()
+        }
+        return
+    }
+    val file = java.io.File(destDir, path)
+    if (!file.exists()) return
+    val uri = androidx.core.content.FileProvider.getUriForFile(
+        context, "${context.packageName}.fileprovider", file
+    )
+    val mime = android.webkit.MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mime)
+        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(context, "No app can open this file", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+/**
+ * Install a received .apk/.apks. On a plain path it installs
+ * straight from the file; on an SD card tree the package
+ * installer needs a real file, so the APK is copied to a temp
+ * file first and installed from there.
+ */
+private fun installReceivedApk(
+    context: android.content.Context,
+    dest: com.aqua.bridge.transfer.ReceiveDest?,
+    destDir: String,
+    path: String
+) {
+    val file = dest?.thumbnailFile(path) ?: java.io.File(destDir, path)
+    if (file.exists()) {
+        ApkInstaller.installWithPrompt(context, file)
+        return
+    }
+    // Tree (SD card): no plain file, so copy it to a temp file.
+    val treeUri = dest?.openUri(path) ?: return
+    try {
+        val tmp = java.io.File(context.cacheDir, "bridge-install-${System.currentTimeMillis()}.apk")
+        context.contentResolver.openInputStream(treeUri)?.use { input ->
+            tmp.outputStream().use { output -> input.copyTo(output) }
+        } ?: return
+        ApkInstaller.installWithPrompt(context, tmp)
+    } catch (_: Exception) {
+        android.widget.Toast.makeText(context, "Could not open the APK", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+// 1.0.16: the receive session state lives in a holder owned by
+// MainActivity, above the tab branch. Same bug 1.0.13 fixed on the
+// Send side: switching tabs removed ReceiveScreen from composition
+// and destroyed every remember inside it, including the download
+// progress, the files already saved, and the coroutine running the
+// download. Now the state, the download scope and the network
+// joiner all live in MainActivity, so an accidental tap on Send no
+// longer wipes a receive in progress. The camera and Wi-Fi
+// permission flags stay in the screen: they are re-checked every
+// time it comes back, which is what you want for permissions.
+class ReceiveState {
+    val phase = mutableStateOf(ReceivePhase.SCANNING)
+    val descriptor = mutableStateOf<TransferDescriptor?>(null)
+    val error = mutableStateOf<String?>(null)
+    val imported = mutableStateOf<List<String>>(emptyList())
+    val failedFiles = mutableStateOf<List<String>>(emptyList())
+    val destDir = mutableStateOf("")
+    // 2.2.15: the destination the files actually went to, as a
+    // ReceiveDest (plain path or SD card tree). The UI opens files
+    // and loads thumbnails through it, so it works for a tree too.
+    val receiveDest = mutableStateOf<com.aqua.bridge.transfer.ReceiveDest?>(null)
+    val downloadedBytes = mutableStateOf(0L)
+    val totalBytes = mutableStateOf(0L)
+    val status = mutableStateOf("")
+    val attempt = mutableStateOf(0)
+    val currentFile = mutableStateOf("")
+    val currentFileIndex = mutableStateOf(0)
+    val fileCount = mutableStateOf(0)
+    val currentFileDownloaded = mutableStateOf(0L)
+    val currentFileTotal = mutableStateOf(0L)
+    val reconnecting = mutableStateOf(false)
+    val completedIndices = mutableSetOf<Int>()
+    val disconnected = mutableStateOf(false)
+    val showDisconnectDialog = mutableStateOf(false)
+    val downloadCancelled = AtomicBoolean(false)
+    // 1.0.17: the files already received, as (path, size), so the
+    // transfer screen can list them as they land, like the Send
+    // page lists the files to send. A state list, so each arrival
+    // recomposes the list. Lives in the holder, so it survives a
+    // tab switch mid-transfer.
+    val receivedFiles = mutableStateListOf<Pair<String, Long>>()
+    // 1.0.24: the live speed and ETA line under the overall
+    // progress bar. Lives in the holder, so it survives a tab
+    // switch mid-transfer, like the rest of the session.
+    val speedText = mutableStateOf("")
+    val resumeWithNewQr = mutableStateOf(false)
+    val resumeSession = mutableStateOf<String?>(null)
+    // 2.2.15: when this receive first started downloading, for the
+    // Bridge tab's "Time transferring". Set at the start of a fresh
+    // download, read on DONE. A resume keeps the original start.
+    var transferStartMs = 0L
+}
+
+@Composable
+fun ReceiveScreen(
+    modifier: Modifier = Modifier,
+    state: ReceiveState,
+    scope: CoroutineScope,
+    joiner: DirectNetworkJoiner,
+    p2pClient: P2pClient
+) {
+    val context = LocalContext.current
+    var phase by state.phase
+    var descriptor by state.descriptor
+    var error by state.error
+    var imported by state.imported
+    var failedFiles by state.failedFiles
+    var destDir by state.destDir
+    var receiveDest by state.receiveDest
+    var downloadedBytes by state.downloadedBytes
+    var totalBytes by state.totalBytes
+    var status by state.status
+    var attempt by state.attempt
+    var currentFile by state.currentFile
+    var currentFileIndex by state.currentFileIndex
+    var fileCount by state.fileCount
+    // 1.0.9: per-file progress for the transfer screen, the set of
+    // files already saved (so a reconnect resumes instead of
+    // restarting), and the disconnect popup state.
+    var currentFileDownloaded by state.currentFileDownloaded
+    var currentFileTotal by state.currentFileTotal
+    var reconnecting by state.reconnecting
+    val completedIndices = state.completedIndices
+    val receivedFiles = state.receivedFiles
+    var disconnected by state.disconnected
+    var showDisconnectDialog by state.showDisconnectDialog
+    val downloadCancelled = state.downloadCancelled
+    // 1.0.24: live speed and ETA. The meter is local (its samples
+    // are only for the current download), the text lives in the
+    // holder so the screen can read it.
+    var speedText by state.speedText
+    val speedMeter = remember { SpeedMeter() }
+    // 1.0.30: the receive location. Shown in the Save-to row below
+    // and read fresh when a transfer starts, so a change made here
+    // applies to the next transfer. The dialog edits a draft; Save
+    // persists it as the default.
+    var receiveLocation by remember { mutableStateOf(ReceiveLocation.displayPath(context)) }
+    var showLocationDialog by remember { mutableStateOf(false) }
+    // 1.0.15: the receiver needs Wi-Fi on to connect at all, so it
+    // is prompted to turn it on, like the sender's pre-send check.
+    // And the disconnect popup gains Scan new QR: it keeps the
+    // files already saved and resumes them from the sender's new
+    // QR, instead of praying on Pair again or wiping progress
+    // with Cancel.
+    var wifiOn by remember { mutableStateOf(true) }
+    var resumeWithNewQr by state.resumeWithNewQr
+    var resumeSession by state.resumeSession
+    fun checkWifiOn() {
+        wifiOn = try {
+            (context.getSystemService(Context.WIFI_SERVICE) as WifiManager).isWifiEnabled
+        } catch (_: Exception) {
+            true
+        }
+    }
+    val wifiSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { checkWifiOn() }
+    // 2.2.42: the receiver never checked Location services — only
+    // the sender did (its pre-send check). Stolen from TrebleShot,
+    // which checks it on both sides before any P2P work: with
+    // Location off, the discovery fallback silently finds nothing,
+    // so the sender takes forever to show up. Same check as the
+    // sender — GPS or network provider on; if the permission is
+    // missing the call throws, and then we do not block.
+    var locationOn by remember { mutableStateOf(true) }
+    fun checkLocationOn() {
+        locationOn = try {
+            val loc = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            loc.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                loc.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        } catch (_: Exception) {
+            true
+        }
+    }
+    val locationSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { checkLocationOn() }
+    // 1.0.17: a VPN on the receiver breaks the transfer even
+    // though the join looks fine: the VPN sends the traffic
+    // through the internet instead of the sender's network, so
+    // the download fails with "could not connect" and the sweep
+    // finds nothing. That was the Android 11 failure.
+    var vpnOn by remember { mutableStateOf(false) }
+    fun checkVpn() {
+        vpnOn = try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.allNetworks.any { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+    val vpnSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { checkVpn() }
+    // 1.0.11: on Android 12 and below there is no Nearby devices
+    // permission; joining a direct network needs ACCESS_FINE_LOCATION
+    // instead. The old check assumed it was granted below Android 13.
+    val wifiPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.NEARBY_WIFI_DEVICES
+    } else {
+        Manifest.permission.ACCESS_FINE_LOCATION
+    }
+    var wifiGranted by remember { mutableStateOf(
+        ContextCompat.checkSelfPermission(context, wifiPermission) ==
+            PackageManager.PERMISSION_GRANTED
+    ) }
+    // 1.0.26: the notification permission is no longer asked on
+    // entry. It lives on the requirements page that comes before
+    // Send and Receive, so nothing is prompted before the user has
+    // seen what it is for. This screen only re-checks the state.
+    fun recheck() {
+        checkWifiOn()
+        checkVpn()
+        checkLocationOn()
+        wifiGranted = ContextCompat.checkSelfPermission(context, wifiPermission) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    // 1.0.26: re-check at once when Wi-Fi or Location changes,
+    // instead of waiting for the next poll.
+    DisposableEffect(Unit) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                recheck()
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(LocationManager.MODE_CHANGED_ACTION)
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+        }
+        context.registerReceiver(receiver, filter)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
+    // 1.0.17: re-check Wi-Fi and the VPN every 2s, so turning
+    // Wi-Fi on or the VPN off by hand (quick settings, another
+    // app) is picked up without tapping a settings button and
+    // coming back. Stops when this screen leaves composition.
+    // 1.0.18: the Wi-Fi permission is re-checked here too, so
+    // granting it in Settings unblocks the scanner below.
+    LaunchedEffect(Unit) {
+        while (true) {
+            recheck()
+            delay(2000)
+        }
+    }
+    var cameraGranted by remember { mutableStateOf(
+        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+    ) }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> cameraGranted = granted }
+    val wifiLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> wifiGranted = granted }
+
+    // 2.1.0: Bluetooth handshake. The receiver scans for nearby
+    // phones, the user picks the sender, and the two swap addresses
+    // over RFCOMM. The sender's addresses become the manifest
+    // candidates, tried first. Bonded devices are listed first —
+    // the sender is often already paired.
+    var bluetoothGranted by remember {
+        mutableStateOf(
+            bluetoothPermissions().all {
+                ContextCompat.checkSelfPermission(context, it) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        )
+    }
+    val btDevices = remember { mutableStateListOf<BluetoothDevice>() }
+    var btScanning by remember { mutableStateOf(false) }
+    var btStatus by remember { mutableStateOf<String?>(null) }
+    var showBtPicker by remember { mutableStateOf(false) }
+    var btConnecting by remember { mutableStateOf(false) }
+    var btScanRequest by remember { mutableStateOf(0) }
+
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        // 2.2.4: name the missing permission(s), same as the sender
+        // side, so a "no permission" failure says which one is
+        // still denied.
+        val missing = bluetoothPermissions().filter {
+            ContextCompat.checkSelfPermission(context, it) !=
+                PackageManager.PERMISSION_GRANTED
+        }
+        bluetoothGranted = missing.isEmpty()
+        if (bluetoothGranted) btScanRequest++
+        else btStatus = "Bluetooth permission is needed: " +
+            missing.joinToString(", ") { it.removePrefix("android.permission.") } +
+            ". Allow it in Settings if the prompt doesn't appear."
+    }
+    val btEnableLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) btScanRequest++
+        else btStatus = "Turn on Bluetooth to use it."
+    }
+
+    // 2.1.0: while scanning, collect the phones discovery finds.
+    // Unregisters when scanning stops, so the receiver is not left
+    // registered after the picker closes.
+    DisposableEffect(btScanning) {
+        if (!btScanning) return@DisposableEffect onDispose {}
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    BluetoothDevice.ACTION_FOUND -> {
+                        val dev = intent.getParcelableExtra<BluetoothDevice>(
+                            BluetoothDevice.EXTRA_DEVICE
+                        ) ?: return
+                        if (btDevices.none { it.address == dev.address }) btDevices.add(dev)
+                    }
+                    BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                        btScanning = false
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_FOUND)
+            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+        }
+        context.registerReceiver(receiver, filter)
+        onDispose {
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // 2.1.0: the Bluetooth scan, driven by btScanRequest. The
+    // button bumps the counter; each step either launches the next
+    // system prompt or starts discovery and opens the picker.
+    // 2.2.2: same crash guard as the sender side. Tapping Bluetooth
+    // on the sender crashed the app, and this scan flow launches
+    // the same system prompts unguarded. A failed step now shows a
+    // status instead of crashing.
+    LaunchedEffect(btScanRequest) {
+        if (btScanRequest == 0) return@LaunchedEffect
+        try {
+            val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+            if (adapter == null) {
+                btStatus = "This device has no Bluetooth."
+                return@LaunchedEffect
+            }
+            // 2.2.4: permission FIRST, before touching the adapter.
+            // On Android 12+ adapter.isEnabled needs
+            // BLUETOOTH_CONNECT, so calling it before the permission
+            // is granted throws SecurityException and the flow dies
+            // before the permission prompt ever appears. Same bug as
+            // the sender side.
+            if (!bluetoothGranted) {
+                btStatus = "Bluetooth permission is needed."
+                btPermissionLauncher.launch(bluetoothPermissions())
+                return@LaunchedEffect
+            }
+            if (!adapter.isEnabled) {
+                btStatus = "Turning on Bluetooth…"
+                btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                return@LaunchedEffect
+            }
+            try {
+                adapter.cancelDiscovery()
+            } catch (_: Exception) {
+            }
+            btDevices.clear()
+            try {
+                adapter.bondedDevices?.let { btDevices.addAll(it) }
+            } catch (_: Exception) {
+            }
+            btScanning = true
+            showBtPicker = true
+            btStatus = "Looking for nearby phones over Bluetooth…"
+            try {
+                adapter.startDiscovery()
+            } catch (_: Exception) {
+                btStatus = "Bluetooth scan didn't start."
+                btScanning = false
+            }
+        } catch (e: Exception) {
+            btScanning = false
+            btStatus = "Bluetooth couldn't start (${e.message ?: "unknown error"}). Try again."
+        }
+    }
+
+    fun stopBluetoothScan() {
+        btScanning = false
+        showBtPicker = false
+        try {
+            context.getSystemService(BluetoothManager::class.java)?.adapter?.cancelDiscovery()
+        } catch (_: Exception) {
+        }
+    }
+
+
+    /** Probe every host on the receiver's /24 for the manifest, in
+     * batches of 40 with a 700 ms timeout each, like BIShare's
+     * probeSubnet. Returns the manifest and the host that answered,
+     * or null. Skips the receiver itself and hosts already tried.
+     * [network] is the joined network to pin the probes to, or null
+     * for a plain connection (P2P client mode, where the group is
+     * the active Wi-Fi). */
+    suspend fun sweepForManifest(
+        desc: TransferDescriptor,
+        base: String,
+        self: Int,
+        skip: Set<String>,
+        network: Network? = null
+    ): Pair<PackageManifest, String>? = coroutineScope {
+        val batch = 40
+        var start = 1
+        while (start <= 254) {
+            val hosts = (start until (start + batch).coerceAtMost(255))
+                .filter { it != self && "$base.$it" !in skip }
+                .map { "$base.$it" }
+            val found = hosts.map { host ->
+                async {
+                    val trial = desc.copy(host = host)
+                    val m = TransferClient.probeManifest(trial, connectTimeoutMs = 700, network = network)
+                    if (m != null) host to m else null
+                }
+            }.awaitAll().firstOrNull { it != null }
+            if (found != null) return@coroutineScope found.second to found.first
+            start += batch
+        }
+        null
+    }
+
+    // 1.0.3: no zip. Download the manifest, then each file as-is
+    // straight to its final folder, checking its hash as it lands.
+    // A bad file is re-downloaded on its own, not a whole zip.
+    // 1.0.9: resume-aware. Files already saved stay saved; a
+    // reconnect re-fetches the manifest, re-acks what it has, and
+    // downloads only the rest. A disconnect mid-transfer pops up
+    // Pair again / Cancel instead of failing the whole transfer.
+    // 2.2.6: [p2pClientMode] means the receiver joined as a real
+    // P2P client (P2pClient), so the group is the phone's active
+    // Wi-Fi and the download uses plain connections (network null).
+    // The joiner's network is never consulted in that mode.
+    fun downloadAndImport(desc: TransferDescriptor, resume: Boolean = false, p2pClientMode: Boolean = false, p2pNetwork: Network? = null) {
+        if (!resume) phase = ReceivePhase.CONNECTING
+        reconnecting = resume
+        error = null
+        disconnected = false
+        showDisconnectDialog = false
+        downloadCancelled.set(false)
+        // 1.0.22: keep the transfer alive in the background, with a
+        // progress notification. Idempotent: a resume reuses the
+        // service that is already running.
+        TransferService.start(context, sending = false)
+        var lastServicePushMs = 0L
+        if (!resume) {
+            completedIndices.clear()
+            receivedFiles.clear()
+            downloadedBytes = 0L
+            speedMeter.reset()
+            speedText = ""
+            totalBytes = desc.totalBytes
+            currentFile = ""
+            currentFileIndex = 0
+            currentFileDownloaded = 0L
+            currentFileTotal = 0L
+            // 2.2.15: fresh download starts the clock, for the
+            // Bridge tab's "Time transferring". A resume keeps the
+            // original start, so a re-paired transfer counts its
+            // whole time, not just the tail.
+            state.transferStartMs = System.currentTimeMillis()
+        }
+        status = if (resume) "Reconnecting to sender…" else "Connecting to sender…"
+        scope.launch(Dispatchers.IO) {
+            try {
+                // 2.2.6: in P2P client mode the group is the phone's
+                // active Wi-Fi, so the download uses plain connections
+                // (null network) and the joiner's network is never
+                // consulted. Every other direct mode pins the calls
+                // to the joiner's network. The "network gone" guard
+                // only applies to the joiner modes.
+                val directGone: () -> Boolean =
+                    { desc.isDirect && !p2pClientMode && joiner.joinedNetwork() == null }
+                // 2.2.46: the credential join (2.2.44) connects but
+                // does NOT promote the group to the active Wi-Fi (no
+                // Wi-Fi icon), so plain connections ride the routing
+                // table unpinned — slow, and the link drops
+                // mid-transfer. When the caller resolved the P2P
+                // network, pin every call to it instead; null keeps
+                // the old behaviour.
+                val downloadNet: () -> Network? =
+                    { if (p2pClientMode) p2pNetwork else joiner.joinedNetwork() }
+                // 1.0.23: each sender gets their own folder,
+                // Downloads/Bridge/<sender's device name>, so a file
+                // from one person never overwrites the same-named
+                // file from another. An old sender (no name in the
+                // QR) keeps the flat Downloads/Bridge folder.
+                // 1.0.30: the base is the user's receive location
+                // (Downloads/Bridge by default, changeable on the
+                // Receive screen), with the sender's folder under it.
+                // 2.2.15: the destination is a ReceiveDest, so a
+                // folder on an SD card (a tree URI, written through
+                // the Storage Access Framework) works the same as a
+                // plain path on the phone's own storage.
+                val dest = ReceiveLocation.resolveDest(context)
+                    .senderDir(desc.senderName)
+                destDir = dest.displayPath
+                receiveDest = dest
+                // 1.0.11: the sender's address is not trusted from the
+                // QR alone. Try every candidate host for the manifest:
+                // the DHCP server, the route gateway, the .1 of the
+                // receiver's own subnet, then the QR's host. The first
+                // that answers is the sender, and the whole transfer
+                // then uses that address.
+                // 1.0.32: the receiver network can go away mid-transfer
+                // (the tablet drops the no-internet hotspot and falls
+                // back to home Wi-Fi). The joiner now reports the loss
+                // (onLost), so retry the fetch with a fresh join, at
+                // most twice, instead of sweeping a dead network and
+                // blaming the sender. BIShare only detects the loss and
+                // surfaces it; Bridge re-joins on its own, so the user
+                // changes no Wi-Fi setting.
+                var fetchedManifest: PackageManifest? = null
+                var workingDesc = desc
+                var lastCandidates: List<String> = emptyList()
+                var sweptNetwork = false
+                var lostAndCouldNotRejoin = false
+                // 2.2.0: keep servicing the old channel while a re-join
+                // is pending (Quick Share / Bada #288). The old loop
+                // joined FIRST at the top of attempts 1 and 2, blocking
+                // up to 30s before trying anything — so a network that
+                // had come back on its own was never tried, and the
+                // sender looked dead while the receiver waited on the
+                // join. Now each attempt tries the current network
+                // first (candidates, then the sweep), and the re-join
+                // only happens after that pass fails AND the network is
+                // actually lost. The join still blocks, but only when
+                // there is nothing left to try on the old network.
+                for (attempt in 0..2) {
+                    // 2.1.0: Bluetooth already gave us the sender's
+                    // real addresses. Try those first, and skip the
+                    // joiner's 5s wait for guesses when we already
+                    // have them — the Bluetooth list is the list.
+                    // 2.2.6: P2P client mode has no joiner network,
+                    // so there are no joiner candidates to wait for;
+                    // the host is the owner's real address already.
+                    val candidates = manifestCandidates(
+                        desc.extraHosts,
+                        if (p2pClientMode || desc.extraHosts.isNotEmpty()) joiner.candidateHosts()
+                        else joiner.waitForCandidates(),
+                        desc.host
+                    )
+                    lastCandidates = candidates
+                    for (host in candidates) {
+                        // The network can go away mid-loop; stop burning
+                        // timeouts on a dead network and go re-join.
+                        if (directGone()) break
+                        val trial = desc.copy(host = host)
+                        status = "Connecting to $host…"
+                        try {
+                            fetchedManifest = TransferClient.downloadManifest(trial, network = downloadNet())
+                            workingDesc = trial
+                            break
+                        } catch (_: Exception) {
+                        }
+                    }
+                    if (fetchedManifest != null) break
+                    // 1.0.11: last resort, BIShare-style subnet sweep. The
+                    // sender is on this network somewhere even if every
+                    // guessed address was wrong, so probe the receiver's
+                    // own /24 and take the first host that answers.
+                    // A dead network makes the sweep pointless; skip it
+                    // and go to the re-join below instead of waiting
+                    // ~30s on it.
+                    if (directGone()) {
+                        // Dead network: no sweep. Fall through to the
+                        // re-join below.
+                    } else {
+                        val subnet = joiner.ownSubnet()
+                        if (subnet != null) {
+                            sweptNetwork = true
+                            val (base, self) = subnet
+                            status = "Looking for the sender on this network…"
+                            val swept = sweepForManifest(desc, base, self, candidates.toSet(), downloadNet())
+                            if (swept != null) {
+                                fetchedManifest = swept.first
+                                workingDesc = desc.copy(host = swept.second)
+                                break
+                            }
+                        }
+                    }
+                    // This pass failed. If the network is lost and this
+                    // is a direct mode with attempts left, re-join and
+                    // try again on the fresh network. Otherwise the
+                    // sender genuinely did not answer, so stop here.
+                    // 2.2.6: P2P client mode never re-joins through
+                    // the specifier; the P2P connection is the
+                    // system's to hold, and a drop there ends the
+                    // transfer with an error to rescan.
+                    if (directGone()
+                        && attempt < 2 && desc.ssid != null && desc.hotspotPass != null) {
+                        status = "Rejoining the sender network…"
+                        try {
+                            joiner.join(desc.ssid!!, desc.hotspotPass!!, 30_000)
+                        } catch (_: Exception) {
+                            lostAndCouldNotRejoin = true
+                            break
+                        }
+                        continue
+                    }
+                    break
+                }
+                val manifest = fetchedManifest ?: throw TransferClient.DownloadException(
+                    connectFailureMessage(lastCandidates, sweptNetwork, joiner.ownAddress(), lostAndCouldNotRejoin, bluetoothTried = desc.extraHosts.isNotEmpty())
+                )
+                descriptor = workingDesc
+                fileCount = manifest.files.size
+                totalBytes = manifest.files.sumOf { it.size }
+                // 2.2.14: the "Pair again" QR carries how many
+                // leading files the sender has acked. Seed them as
+                // already done, so the receiver only downloads the
+                // rest — even if this app was closed and reopened
+                // and its in-memory resume state is gone. The
+                // sender is the authority on what landed. Clamp to
+                // the manifest so a stale count can never skip a
+                // file that is actually here. A resume in the same
+                // run already has its in-memory set, so it is left
+                // alone.
+                if (!resume && desc.doneCount > 0) {
+                    val done = desc.doneCount.coerceIn(0, manifest.files.size)
+                    for (i in 0 until done) completedIndices.add(i)
+                }
+                // Re-ack everything already saved, so the sender
+                // learns about files whose ack was lost with the
+                // connection, and can tell when the transfer is done.
+                for (i in completedIndices.toList()) {
+                    TransferClient.ack(workingDesc, i, network = downloadNet())
+                }
+                // Overall progress counts what is already saved.
+                var totalDownloaded = completedIndices.sumOf { manifest.files.getOrNull(it)?.size ?: 0L }
+                downloadedBytes = totalDownloaded
+                val importedList = mutableListOf<String>()
+                val failedList = mutableListOf<String>()
+                for (i in completedIndices.toList()) {
+                    manifest.files.getOrNull(i)?.let { importedList.add(it.path) }
+                }
+                // 2.2.0: keep-alive (Quick Share). While the files
+                // download, ping the sender every 10s on its own
+                // coroutine, so a dead sender is noticed in ~20s
+                // instead of at the 30s read timeout. Two missed
+                // pings in a row means the sender is gone; the loop
+                // below checks between files. The ping is best-effort
+                // and never throws, so it cannot break the download.
+                val keepAliveFailures = java.util.concurrent.atomic.AtomicInteger(0)
+                val keepAliveJob = launch {
+                    while (true) {
+                        delay(10_000)
+                        val ok = TransferClient.ping(workingDesc, network = downloadNet())
+                        if (ok) keepAliveFailures.set(0) else keepAliveFailures.incrementAndGet()
+                    }
+                }
+                var disconnectedMidway = false
+                // 1.0.14: drop temp files left by earlier transfers.
+                // A failed move used to leave the whole download in
+                // the cache, so the 3 GB that never landed is still
+                // sitting there taking space. Each attempt makes a
+                // fresh temp, so nothing here is ever reused.
+                // (A ".part" file in the destination is NOT deleted
+                // here: it may hold a complete, hash-valid file
+                // whose rename failed, and streamFile recovers it
+                // instead of re-downloading. A bad part is deleted
+                // by streamFile itself when it is retried.)
+                try {
+                    context.cacheDir.listFiles()
+                        ?.filter { it.name.startsWith("bridge-part-") }
+                        ?.forEach { it.delete() }
+                } catch (_: Exception) {
+                }
+                for ((index, entry) in manifest.files.withIndex()) {
+                    if (downloadCancelled.get()) break
+                    // 2.2.0: keep-alive. Two missed pings means the
+                    // sender is gone; stop here and offer to pair
+                    // again, instead of burning 3 attempts per file.
+                    if (keepAliveFailures.get() >= 2) {
+                        disconnectedMidway = true
+                        break
+                    }
+                    if (index in completedIndices) continue
+                    // Zip-slip guard: the file must stay inside the
+                    // destination folder.
+                    if (!dest.isInside(entry.path)) {
+                        failedList.add(entry.path)
+                        continue
+                    }
+                    // 2.2.14: literal-duplicate guard. The ack for a
+                    // file can be lost after the file itself landed
+                    // 100%, so the sender still lists it as unsent
+                    // and the QR says to start from it. If this exact
+                    // file (same name, same size, same hash) is
+                    // already on disk, it is the same file, not a
+                    // different one that shares the name — so do not
+                    // download it again and do not save a "(1)" copy.
+                    // Just mark it done and ack it. The hash is the
+                    // proof; a same-named file with a different hash
+                    // falls through to the normal download, where
+                    // uniqueDestination keeps it as "(1)".
+                    if (entry.sha256.isNotEmpty()) {
+                        if (dest.exists(entry.path) && dest.length(entry.path) == entry.size) {
+                            val existingHash = dest.hash(entry.path) ?: ""
+                            if (existingHash == entry.sha256) {
+                                completedIndices.add(index)
+                                totalDownloaded += entry.size
+                                downloadedBytes = totalDownloaded
+                                importedList.add(entry.path)
+                                receivedFiles.add(entry.path to entry.size)
+                                TransferClient.ack(workingDesc, index, network = downloadNet())
+                                continue
+                            }
+                        }
+                    }
+                    // 1.0.23: if this name already exists in the
+                    // sender's folder, save as "name (1)", " (2)", …
+                    // instead of overwriting the earlier file.
+                    // The path shown in the list, with any (1) suffix.
+                    val savedPath = dest.uniqueName(entry.path)
+                    var fileOk = false
+                    var lastError: String? = null
+                    var attempts = 0
+                    while (attempts < 3 && !fileOk && !downloadCancelled.get()) {
+                        attempts++
+                        attempt = attempts
+                        // 1.0.21: a transient blip must not burn all 3
+                        // attempts in one go. Give the network a second
+                        // to recover before retrying the same file.
+                        if (attempts > 1) delay(1000)
+                        withContext(Dispatchers.Main) {
+                            phase = ReceivePhase.DOWNLOADING
+                            reconnecting = false
+                            currentFile = entry.path
+                            currentFileIndex = index + 1
+                            currentFileTotal = entry.size
+                            currentFileDownloaded = 0L
+                        }
+                        try {
+                            // 2.2.15: stream straight into the
+                            // destination, internal or SD card. The
+                            // bytes land in a ".part" file and are
+                            // renamed to the final name only when
+                            // the hash checks out, so a bad or
+                            // interrupted transfer never leaves a
+                            // bad file behind — and the file is
+                            // written once, not twice. The old flow
+                            // downloaded to a temp file in the app's
+                            // internal cache and then copied it to
+                            // the destination, so a 700 MB file to
+                            // an SD card was written twice (once to
+                            // internal flash, once to the card),
+                            // which is what made it take 2-3
+                            // minutes. One write is the best balance
+                            // of speed, safety and convenience:
+                            // fast, hash-verified, atomic, and the
+                            // ".part" is cleaned up on its own.
+                            val ok = dest.streamFile(savedPath, entry.sha256) { output ->
+                                TransferClient.downloadFileToStream(workingDesc, index, output, network = downloadNet()) { downloaded, total ->
+                                    val overall = totalDownloaded + downloaded
+                                    downloadedBytes = overall
+                                    currentFileDownloaded = downloaded
+                                    currentFileTotal = total
+                                    // 1.0.22: push the foreground-service
+                                    // notification, at most once a second.
+                                    // 1.0.24: the speed line rides the same
+                                    // throttle, so it updates once a second.
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastServicePushMs >= 1000 || downloaded >= total) {
+                                        lastServicePushMs = now
+                                        TransferService.update(context, overall, totalBytes, entry.path)
+                                        speedMeter.add(now, overall)
+                                        speedText = formatSpeedLine(overall, totalBytes, speedMeter.bytesPerSecond(now))
+                                    }
+                                    val pct = if (totalBytes > 0) (overall * 100 / totalBytes).coerceIn(0, 100) else 0
+                                    val filePct = if (total > 0) (downloaded * 100 / total).coerceIn(0, 100) else 0
+                                    status = "File ${index + 1} of ${manifest.files.size}: ${entry.path}, $filePct% • " +
+                                        "${formatSize(overall)} of ${formatSize(totalBytes)} ($pct%)"
+                                }
+                            }
+                            if (!ok) {
+                                throw TransferClient.DownloadException("Hash mismatch for ${entry.path}")
+                            }
+                            totalDownloaded += entry.size
+                            downloadedBytes = totalDownloaded
+                            completedIndices.add(index)
+                            TransferClient.ack(workingDesc, index, network = downloadNet())
+                            fileOk = true
+                        } catch (e: Exception) {
+                            lastError = e.message
+                        }
+                    }
+                    if (downloadCancelled.get()) break
+                    if (fileOk) {
+                        importedList.add(savedPath)
+                        receivedFiles.add(savedPath to entry.size)
+                    } else {
+                        // All 3 attempts failed: the connection is
+                        // gone, not the file. Stop here and offer to
+                        // pair again and resume, instead of failing
+                        // the whole transfer.
+                        disconnectedMidway = true
+                        break
+                    }
+                }
+                // 2.2.0: safe-disconnect drain (Quick Share). The files
+                // are all here; give the sender one final complete ack
+                // set and a second to process it before the receiver
+                // closes and shows DONE, so a lost last ack does not
+                // leave the sender thinking the transfer is unfinished.
+                keepAliveJob.cancel()
+                if (!disconnectedMidway && !downloadCancelled.get()) {
+                    for (i in completedIndices.toList()) {
+                        TransferClient.ack(workingDesc, i, network = downloadNet())
+                    }
+                    delay(1000)
+                }
+                withContext(Dispatchers.Main) {
+                    reconnecting = false
+                    if (downloadCancelled.get()) {
+                        phase = ReceivePhase.SCANNING
+                        descriptor = null
+                        joiner.release()
+                        p2pClient.release()
+                        TransferService.stop(context)
+                    } else if (disconnectedMidway) {
+                        // Stay on the transfer screen, pop up the
+                        // choice: pair again and resume, or cancel.
+                        // The service keeps running so the resume
+                        // works; the notification shows it is waiting.
+                        disconnected = true
+                        showDisconnectDialog = true
+                        TransferService.update(context, downloadedBytes, totalBytes, "Waiting to reconnect…")
+                    } else {
+                        imported = importedList
+                        failedFiles = failedList
+                        // 2.2.15: record the completed receive for
+                        // the Bridge tab's stats. downloadedBytes is
+                        // the total that landed; importedList is the
+                        // files saved. Duration is from the first
+                        // download, so a resumed transfer counts its
+                        // whole time.
+                        val started = state.transferStartMs
+                        if (started > 0L) {
+                            // 2.2.15: the recent list shows the file's
+                            // name for a single file, or "N files" when
+                            // several landed at once.
+                            val displayName = if (importedList.size == 1) {
+                                File(importedList[0]).name
+                            } else {
+                                "${importedList.size} files"
+                            }
+                            // 2.2.17: a single file's location goes
+                            // into the history so the You page can
+                            // show its thumbnail — the absolute
+                            // path on internal storage, the
+                            // DocumentFile URI on an SD card. A
+                            // multi-file transfer has no single
+                            // file, so its row falls back to the
+                            // direction glyph.
+                            val thumbPath = if (importedList.size == 1) {
+                                val rel = importedList[0]
+                                receiveDest?.thumbnailFile(rel)?.absolutePath
+                                    ?: receiveDest?.openUri(rel)?.toString()
+                                    ?: ""
+                            } else ""
+                            TransferStats.recordReceived(
+                                context,
+                                downloadedBytes,
+                                importedList.size,
+                                System.currentTimeMillis() - started,
+                                displayName,
+                                thumbPath
+                            )
+                            state.transferStartMs = 0L
+                        }
+                        phase = ReceivePhase.DONE
+                        speedText = ""
+                        joiner.release()
+                        p2pClient.release()
+                        TransferService.stop(context)
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    reconnecting = false
+                    if (downloadCancelled.get()) {
+                        phase = ReceivePhase.SCANNING
+                        descriptor = null
+                        joiner.release()
+                        p2pClient.release()
+                        TransferService.stop(context)
+                    } else if (completedIndices.isNotEmpty()) {
+                        // The manifest fetch itself failed on a
+                        // resume: the sender is unreachable for now.
+                        // Keep what was saved and offer to pair again.
+                        disconnected = true
+                        showDisconnectDialog = true
+                        TransferService.update(context, downloadedBytes, totalBytes, "Waiting to reconnect…")
+                    } else {
+                        phase = ReceivePhase.FAILED
+                        // The download error already says to ask the sender
+                        // for a new QR, do not repeat it a second time.
+                        error = "Download failed: ${e.message}"
+                        joiner.release()
+                        p2pClient.release()
+                        TransferService.stop(context)
+                    }
+                }
+            }
+        }
+    }
+
+    fun onQrCode(raw: String) {
+        val desc = TransferDescriptor.fromQrPayload(raw)
+        if (desc == null) {
+            error = "That QR code is not a Bridge transfer. Scan the sender's QR again."
+            return
+        }
+        descriptor = desc
+        // 1.0.17: block the scan while the VPN is on, before the
+        // resume state is consumed, so scanning again after
+        // turning it off still resumes the files already saved.
+        checkVpn()
+        if (vpnOn) {
+            error = "Turn off your VPN to receive."
+            return
+        }
+        // 1.0.15: a new QR scanned after a disconnect resumes the
+        // files already saved, but only when it is the same session
+        // the receiver was on. A different session starts fresh, so
+        // saved files are never matched against the wrong transfer.
+        val resume = resumeWithNewQr && desc.session == resumeSession
+        resumeWithNewQr = false
+        resumeSession = null
+        if (desc.isDirect) {
+            // Join the sender's temporary network first, then download.
+            if (!wifiOn) {
+                checkWifiOn()
+                if (!wifiOn) {
+                    error = "Turn on Wi-Fi to join the sender's network."
+                    return
+                }
+            }
+            // 2.2.42: same Location guard as the Wi-Fi one above.
+            // With Location off the discovery fallback finds
+            // nothing, so a failed direct connect degrades to a
+            // scan that never shows the sender.
+            if (!locationOn) {
+                checkLocationOn()
+                if (!locationOn) {
+                    error = "Turn on Location to receive — Wi-Fi Direct can't find the sender without it."
+                    return
+                }
+            }
+            if (!wifiGranted) {
+                error = "Wi-Fi permission is needed to join the sender's direct network."
+                wifiLauncher.launch(wifiPermission)
+                return
+            }
+            phase = ReceivePhase.JOINING
+            scope.launch(Dispatchers.IO) {
+                // 2.2.6: Wi-Fi Direct with a device address joins as
+                // a real P2P client first. A legacy join never gets
+                // an IP from an Android 17 group, so the HTTP connect
+                // times out even though Wi-Fi shows connected. If the
+                // P2P connect fails, fall back to the legacy join,
+                // which is what old QR codes (no device address)
+                // and hotspot mode use.
+                val p2pAddr = desc.p2pDeviceAddress?.takeIf { it.isNotBlank() }
+                val isP2p = DirectMode.fromWire(desc.mode) == DirectMode.P2P
+                if (isP2p && p2pAddr != null) {
+                    try {
+                        // 2.2.44: pass the SSID + passphrase so the
+                        // receiver can try the credential join first
+                        // (Bada's route) before the MAC direct
+                        // connect. Both come from the QR.
+                        val goIp = p2pClient.connect(p2pAddr, desc.ssid, desc.hotspotPass, 30_000)
+                        // 2.2.46: resolve the P2P network itself and
+                        // pin the download to it (see downloadNet).
+                        val p2pNet = p2pClient.p2pNetwork()
+                        withContext(Dispatchers.Main) {
+                            downloadAndImport(desc.copy(host = goIp), resume = resume, p2pClientMode = true, p2pNetwork = p2pNet)
+                        }
+                        return@launch
+                    } catch (_: Exception) {
+                        // Fall through to the legacy join below.
+                    }
+                }
+                try {
+                    joiner.join(desc.ssid!!, desc.hotspotPass!!, 30_000)
+                    // 1.0.11: the working host is resolved inside the
+                    // download, trying every candidate address in turn,
+                    // instead of trusting one guess from the QR.
+                    withContext(Dispatchers.Main) { downloadAndImport(desc, resume = resume) }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        phase = ReceivePhase.FAILED
+                        error = "Could not join the sender network: ${e.message}. Move closer and try again, or ask the sender to try same Wi-Fi."
+                        joiner.release()
+                        p2pClient.release()
+                    }
+                }
+            }
+        } else {
+            downloadAndImport(desc, resume = resume)
+        }
+    }
+
+    /** 2.1.0: connect to the sender over Bluetooth, swap addresses,
+     * and start the download with the sender's addresses as the
+     * candidates. The files still travel over Wi-Fi — Bluetooth
+     * only found the addresses, so the VPN and Wi-Fi guards from a
+     * scanned QR still apply here. Defined after downloadAndImport,
+     * which it calls. */
+    fun connectBluetoothDevice(device: BluetoothDevice) {
+        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+        if (adapter == null) {
+            error = "This device has no Bluetooth."
+            return
+        }
+        btConnecting = true
+        showBtPicker = false
+        btScanning = false
+        try {
+            adapter.cancelDiscovery()
+        } catch (_: Exception) {
+        }
+        btStatus = "Connecting to ${device.name ?: device.address} over Bluetooth…"
+        scope.launch(Dispatchers.IO) {
+            val myHello = BluetoothHello(
+                ips = localIpv4Addresses(),
+                senderName = Build.MODEL
+            )
+            val peer = BluetoothHandshake.connectAndExchange(device, myHello)
+            withContext(Dispatchers.Main) {
+                btConnecting = false
+                if (peer == null) {
+                    error = "Couldn't connect over Bluetooth. Make sure the sender tapped Bluetooth, then try again. If it stalls, wait a minute and retry."
+                    btStatus = null
+                    return@withContext
+                }
+                if (peer.port <= 0 || peer.token.isBlank() ||
+                    peer.session.isBlank() || peer.ips.isEmpty()
+                ) {
+                    error = "That phone didn't send a valid transfer."
+                    btStatus = null
+                    return@withContext
+                }
+                checkVpn()
+                if (vpnOn) {
+                    error = "Turn off your VPN to receive."
+                    btStatus = null
+                    return@withContext
+                }
+                if (!wifiOn) {
+                    checkWifiOn()
+                    if (!wifiOn) {
+                        error = "Turn on Wi-Fi to receive."
+                        btStatus = null
+                        return@withContext
+                    }
+                }
+                val resume = resumeWithNewQr && peer.session == resumeSession
+                resumeWithNewQr = false
+                resumeSession = null
+                val desc = TransferDescriptor(
+                    session = peer.session, host = peer.ips.first(),
+                    port = peer.port, token = peer.token,
+                    expiresAt = peer.expiresAt, senderName = peer.senderName,
+                    extraHosts = peer.ips
+                )
+                descriptor = desc
+                btStatus = "Bluetooth handshake done — trying ${peer.ips.size} addresses…"
+                downloadAndImport(desc, resume = resume)
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1.0.9: once the download starts, the scanner goes away
+        // and a dedicated transfer screen takes its place, overall
+        // progress on top and the current file below it. This
+        // transfer screen is left exactly as it was.
+        if (phase == ReceivePhase.DOWNLOADING || phase == ReceivePhase.DONE) {
+            // 1.0.17: the transfer screen is also the finished
+            // screen. It lists the files as they land, like the
+            // Send page lists the files to send, and when it is
+            // done it just reads 100% and Done instead of showing
+            // the same list a second time. Cancel stays pinned at
+            // the bottom while the list scrolls.
+            Column(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(if (phase == ReceivePhase.DONE) "Done" else "Receiving…", style = MaterialTheme.typography.headlineMedium)
+                    descriptor?.let {
+                        val transport = when (DirectMode.fromWire(it.mode)) {
+                            DirectMode.P2P -> "Wi-Fi Direct"
+                            DirectMode.HOTSPOT -> "Hotspot"
+                            else -> "Same Wi-Fi"
+                        }
+                        Text(
+                            (it.senderName?.let { name -> "From $name" } ?: "${it.fileCount} files") + " • $transport",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (totalBytes > 0) {
+                        val pct = (downloadedBytes * 100 / totalBytes).coerceIn(0, 100)
+                        val speed = speedText.substringBefore(" • ").takeIf { it.isNotEmpty() }
+                        val eta = speedText.substringAfter(" • ", "").takeIf { it.isNotEmpty() }
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${formatSize(downloadedBytes)} of ${formatSize(totalBytes)} ($pct%)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            if (speed != null) {
+                                Text(
+                                    speed,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        // 2.2.19: the speed sits on the overall row, the
+                        // ETA stays under the bar.
+                        if (eta != null) {
+                            Text(
+                                eta,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (phase == ReceivePhase.DONE) {
+                        // 2.2.13: the grey "Saving to…" line below
+                        // already names the destination, and the
+                        // headline already says Done — so the blue
+                        // line is just the success message.
+                        Text("${receivedFiles.size} ${if (receivedFiles.size == 1) "file" else "files"} saved successfully", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                        if (failedFiles.isNotEmpty()) {
+                            Text(
+                                "${failedFiles.size} files failed their check and were not kept: ${failedFiles.joinToString(", ")}",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                    if (phase == ReceivePhase.DOWNLOADING && currentFile.isNotEmpty()) {
+                        Card {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "File $currentFileIndex of $fileCount",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    truncateMiddle(currentFile),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1
+                                )
+                                if (currentFileTotal > 0) {
+                                    val filePct = (currentFileDownloaded * 100 / currentFileTotal).coerceIn(0, 100)
+                                    LinearProgressIndicator(
+                                        progress = { (currentFileDownloaded.toFloat() / currentFileTotal.toFloat()).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        "${formatSize(currentFileDownloaded)} of ${formatSize(currentFileTotal)} ($filePct%)",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text("Saving to $destDir", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (reconnecting) {
+                        Text("Reconnecting to sender…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    } else if (disconnected) {
+                        Text(
+                            "Waiting for the sender…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    // 2.2.21: the "Files" heading separates the live
+                    // file progress above from the list of files
+                    // already received below. It only shows once at
+                    // least one file has landed, so it never heads
+                    // an empty list.
+                    if (receivedFiles.isNotEmpty()) {
+                        Text(
+                            "Files",
+                            style = MaterialTheme.typography.headlineSmall,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
+                    // 1.0.17: the files as they land, same rows as
+                    // the Send page: an icon, the name, the size.
+                    // No bullets, no second list when it finishes.
+                    // 1.0.24: tapping a row opens the file.
+                    // 1.0.28: the name is truncated in the middle
+                    // so a long one cannot push the row's buttons
+                    // off the screen, and an .apk or .apks gets an
+                    // Install button on its right, installed by
+                    // Bridge itself with PackageInstaller.
+                    for ((path, size) in receivedFiles) {
+                        Card(
+                            onClick = { openReceivedFile(context, receiveDest, destDir, path) }
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                // 2.2.15: a real thumbnail for images,
+                                // videos, PDFs and APKs, loaded lazily
+                                // off the main thread. On an SD card
+                                // tree the file is addressed by its
+                                // content URI; on a plain path, by its
+                                // file. Any other type keeps the
+                                // generic file icon.
+                                val dest = receiveDest
+                                if (dest is com.aqua.bridge.transfer.TreeDest) {
+                                    FileThumbnailUri(dest.openUri(path), path.substringAfterLast("/"))
+                                } else {
+                                    FileThumbnail(dest?.thumbnailFile(path))
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        truncateMiddle(path),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1
+                                    )
+                                    Text(formatSize(size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (ApkInstaller.isInstallableFile(path)) {
+                                    TextButton(onClick = {
+                                        installReceivedApk(context, receiveDest, destDir, path)
+                                    }) { Text("Install") }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (phase == ReceivePhase.DONE) {
+                    Button(
+                        onClick = {
+                            phase = ReceivePhase.SCANNING
+                            descriptor = null
+                            imported = emptyList()
+                            failedFiles = emptyList()
+                            receivedFiles.clear()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Done") }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            downloadCancelled.set(true)
+                            TransferClient.cancelActive()
+                            joiner.release()
+                            p2pClient.release()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Cancel transfer") }
+                }
+            }
+        } else {
+            // 1.0.15: the scanner page scrolls. 1.0.17: DONE no
+            // longer lives here; the transfer screen above is the
+            // finished screen too, so the list is not shown twice.
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Receive", style = MaterialTheme.typography.headlineMedium)
+
+                // 2.2.7: the top description is back, on its own. The
+                // 2.2.1 declutter removed it along with the gate
+                // cards, but the screen reads better with one line
+                // saying what to do. Only the description came back,
+                // not the clutter.
+                if (phase == ReceivePhase.SCANNING) {
+                    Text(
+                        "Scan the QR code on the sender's phone to receive their files.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // 2.2.10: the scanner is a card now, the same card
+                // language as the Send screen's file and access
+                // cards — camera, hint. The page was a headline, one
+                // line of text and a bare camera rectangle next to
+                // a full Send page, so it read as empty.
+                // 2.2.13: no card title. The description above the
+                // card and the hint under the camera already say
+                // "scan the QR code" — a title said it a third time.
+                if (phase == ReceivePhase.SCANNING) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(
+                            Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!cameraGranted) {
+                                Button(onClick = { cameraLauncher.launch(Manifest.permission.CAMERA) }) {
+                                    Text("Allow camera to scan")
+                                }
+                            } else if (wifiOn && !vpnOn && wifiGranted && locationOn) {
+                                Box(
+                                    Modifier.fillMaxWidth().height(320.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                ) {
+                                    QrScannerView(
+                                        onCode = { raw -> onQrCode(raw) },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                Text(
+                                    "Point the camera at the sender's QR code.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                // Gates as rows inside the card, one
+                                // line per missing piece with a small
+                                // text action. Receiving needs Wi-Fi on
+                                // and the VPN off; prompt for them here
+                                // instead of failing the join with a
+                                // cryptic error.
+                                if (!wifiOn) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            "Wi-Fi is off — needed to join the sender.",
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                        TextButton(onClick = {
+                                            wifiSettingsLauncher.launch(Intent(Settings.ACTION_WIFI_SETTINGS))
+                                        }) { Text("Turn on") }
+                                    }
+                                }
+                                if (vpnOn) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            "VPN is on — it blocks the transfer.",
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                        TextButton(onClick = {
+                                            vpnSettingsLauncher.launch(Intent(Settings.ACTION_VPN_SETTINGS))
+                                        }) { Text("Turn off") }
+                                    }
+                                }
+                                // 2.2.42: Location off is a gate too —
+                                // Wi-Fi Direct can't find the sender
+                                // without it, so the scan would sit
+                                // there forever instead of failing
+                                // with a reason.
+                                if (!locationOn) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            "Location is off — Wi-Fi Direct can't find the sender.",
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                        TextButton(onClick = {
+                                            locationSettingsLauncher.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                                        }) { Text("Turn on") }
+                                    }
+                                }
+                                if (!wifiGranted) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            "Wi-Fi permission needed.",
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                        TextButton(onClick = { wifiLauncher.launch(wifiPermission) }) { Text("Grant") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2.2.10: save location as a card, like the Send
+                // screen's file cards — folder icon, label, path,
+                // Change action.
+                Card(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Folder, contentDescription = null)
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Save received files to",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                truncatePath(receiveLocation),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1
+                            )
+                        }
+                        TextButton(onClick = {
+                            showLocationDialog = true
+                        }) { Text("Change") }
+                    }
+                }
+
+                // 2.2.10: Bluetooth as a card, same shape as the
+                // scanner card — title, button.
+                // 2.2.13: no hint line. The title "Can't scan?"
+                // already states the condition, so "If the QR won't
+                // scan, use Bluetooth." just repeated it.
+                Card(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Can't scan?", style = MaterialTheme.typography.titleMedium)
+                        OutlinedButton(
+                            onClick = { btScanRequest++ },
+                            enabled = !btConnecting && phase == ReceivePhase.SCANNING
+                        ) { Text(if (btConnecting) "Connecting…" else "Bluetooth") }
+                        btStatus?.let {
+                            Text(it, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+
+                // 2.1.0: the Bluetooth device picker. Bonded phones
+                // come first, then phones found by the scan.
+                if (showBtPicker) {
+                    Dialog(onDismissRequest = { stopBluetoothScan() }) {
+                        Card {
+                            Column(
+                                Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Pick the sender's phone",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    if (btScanning) "Scanning for nearby phones…"
+                                    else "Tap the sender's phone to connect.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (btDevices.isEmpty()) {
+                                    Text(
+                                        if (btScanning) "No phones found yet — make sure the sender tapped Bluetooth and their Bluetooth is on."
+                                        else "No phones found. Make sure the sender tapped Bluetooth and their Bluetooth is on, then try again.",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                btDevices.forEach { device ->
+                                    TextButton(
+                                        onClick = { connectBluetoothDevice(device) },
+                                        enabled = !btConnecting
+                                    ) {
+                                        Text(device.name ?: device.address)
+                                    }
+                                }
+                                if (btScanning) {
+                                    CircularProgressIndicator(Modifier.size(24.dp))
+                                }
+                                TextButton(onClick = { stopBluetoothScan() }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                descriptor?.let {
+                    Text(
+                        "${it.fileCount} files, ${formatSize(it.totalBytes)}" +
+                            if (it.isDirect) " • direct connection" else " • same Wi-Fi",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+
+                if (phase == ReceivePhase.JOINING) {
+                    CircularProgressIndicator(Modifier.size(24.dp))
+                    Text("Joining the sender's network…")
+                }
+                if (phase == ReceivePhase.CONNECTING) {
+                    CircularProgressIndicator(Modifier.size(24.dp))
+                    Text(status)
+                }
+                if (phase == ReceivePhase.VERIFYING) {
+                    CircularProgressIndicator(Modifier.size(24.dp))
+                    Text("Checking every file…")
+                }
+
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    OutlinedButton(onClick = {
+                        error = null
+                        phase = ReceivePhase.SCANNING
+                        descriptor = null
+                    }) { Text("Scan again") }
+                }
+
+            } // scrollable scanner content
+        } // else: scanner layout
+    }
+
+    // 1.0.9: a disconnect does not bounce back to the scanner. It
+    // pops up here, with Pair again to resume or Cancel to stop.
+    if (showDisconnectDialog && disconnected) {
+        Dialog(onDismissRequest = { showDisconnectDialog = false }) {
+            Card {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Connection lost", style = MaterialTheme.typography.titleMedium)
+                        IconButton(onClick = { showDisconnectDialog = false }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Close")
+                        }
+                    }
+                    Text(
+                        "The sender disconnected. Pair again to retry the same connection, scan the sender's new QR to resume from where it stopped, or cancel to go back.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Button(onClick = {
+                        showDisconnectDialog = false
+                        descriptor?.let { downloadAndImport(it, resume = true) }
+                    }) { Text("Pair again") }
+                    Button(onClick = {
+                        showDisconnectDialog = false
+                        disconnected = false
+                        resumeWithNewQr = true
+                        resumeSession = descriptor?.session
+                        joiner.release()
+                        p2pClient.release()
+                        phase = ReceivePhase.SCANNING
+                        descriptor = null
+                    }) { Text("Scan new QR") }
+                    OutlinedButton(onClick = {
+                        showDisconnectDialog = false
+                        disconnected = false
+                        downloadCancelled.set(true)
+                        TransferClient.cancelActive()
+                        TransferService.stop(context)
+                        completedIndices.clear()
+                        joiner.release()
+                        p2pClient.release()
+                        phase = ReceivePhase.SCANNING
+                        descriptor = null
+                    }) { Text("Cancel") }
+                }
+            }
+        }
+    }
+
+    // 1.0.30: change where received files are saved. The folder is
+    // a name under Downloads (e.g. "Bridge") or a full path (e.g. a
+    // folder under Documents picked with Browse). Saving persists
+    // it, so it is the default for the next transfer. An empty
+    // folder goes back to the default, Downloads/Bridge.
+    // 2.2.17: the location dialog is shared with the Settings
+    // page (ReceiveLocationDialog); saving refreshes the
+    // displayed path here.
+    if (showLocationDialog) {
+        ReceiveLocationDialog(
+            onDismiss = { showLocationDialog = false },
+            onSaved = { receiveLocation = ReceiveLocation.displayPath(context) }
+        )
+    }
+}
+
+// Shared QR scanner view, used by the Receive screen.
+@Composable
+fun QrScannerView(
+    onCode: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // 2.2.40: back to bundled ML Kit. The 2.2.39 unbundled model
+    // never detected on the Tab A (the Play Services model
+    // download never landed, so ML Kit returned nothing and the
+    // Receive page lagged and crashed). Bundled costs ~20MB but
+    // the model is in the APK and always works, on any device.
+    val mlKitScanner = remember {
+        BarcodeScanning.getClient(
+            BarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build()
+        )
+    }
+    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    val lastDelivered = remember { object { @Volatile var value: String? = null } }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            cameraProvider?.unbindAll()
+            mlKitScanner.close()
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            val previewView = PreviewView(ctx).apply {
+                // 2.2.11: COMPATIBLE (TextureView) so the preview
+                // scrolls with the page. The default PERFORMANCE
+                // (SurfaceView) has a separate surface that the
+                // window manager positions, so while the page
+                // scrolls the preview stretches and only snaps back
+                // when the scroll stops.
+                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            }
+            val executor = Executors.newSingleThreadExecutor()
+            val providerFuture = ProcessCameraProvider.getInstance(ctx)
+            providerFuture.addListener({
+                val provider = providerFuture.get()
+                cameraProvider = provider
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                analysis.setAnalyzer(executor) { imageProxy ->
+                    val mediaImage = imageProxy.image
+                    if (mediaImage == null) {
+                        imageProxy.close()
+                        return@setAnalyzer
+                    }
+                    val image = InputImage.fromMediaImage(
+                        mediaImage, imageProxy.imageInfo.rotationDegrees
+                    )
+                    mlKitScanner.process(image)
+                        .addOnSuccessListener { barcodes ->
+                            val raw = barcodes.firstOrNull()?.rawValue
+                            if (raw != null && raw != lastDelivered.value) {
+                                lastDelivered.value = raw
+                                onCode(raw)
+                            }
+                        }
+                        .addOnCompleteListener { imageProxy.close() }
+                        .addOnFailureListener { imageProxy.close() }
+                }
+                try {
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        analysis
+                    )
+                } catch (e: Exception) {
+                }
+            }, ContextCompat.getMainExecutor(ctx))
+            previewView
+        },
+        modifier = modifier
+    )
+}

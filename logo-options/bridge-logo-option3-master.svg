@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 108 108">
+  <!-- Bridge logo master, option 3 (picked 2026-12-02). Geometry measured
+       from the generated preview (1600px master): shallow circular arch
+       (centre 54,65.6, R 38.1/31.1), full-width deck, pillars at the deck
+       ends, thin arrow floating above the deck. Render at 512x512 for the
+       Play Store icon; the launcher uses the vector directly. -->
+  <rect x="0" y="0" width="108" height="108" fill="#0B57D0"/>
+  <g fill="#FFFFFF">
+    <path d="M16.5,59.3 A38.1,38.1 0 0 1 91.4,59.3 L84.5,59.3 A31.1,31.1 0 0 0 23.5,59.3 Z"/>
+    <path d="M16.5,59.3 L91.4,59.3 L91.4,65.2 L16.5,65.2 Z"/>
+    <path d="M21.6,65.2 L28.5,65.2 L28.5,81.4 L21.6,81.4 Z"/>
+    <path d="M79.4,65.2 L86.4,65.2 L86.4,81.4 L79.4,81.4 Z"/>
+    <path d="M32.9,51.6 L67.5,51.6 L67.5,48.1 L72.9,53.2 L67.5,58.3 L67.5,54.7 L32.9,54.7 A1.6,1.6 0 0 0 32.9,51.6 Z"/>
+  </g>
+</svg>

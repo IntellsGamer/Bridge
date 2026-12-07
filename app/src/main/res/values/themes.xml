@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 1.0.27: DayNight parent. The old parent was the platform
+         light-only Theme.Material, which never switches to night:
+         the system never told the app it was dark mode, so
+         isSystemInDarkTheme() stayed false, BridgeTheme kept the
+         light scheme (black text) while the window background went
+         dark, giving black-on-black text on the gate page and a
+         black background in light mode. A DayNight parent makes the
+         window and the configuration follow the system, so dark
+         mode is really dark (light text on dark) and light mode is
+         really light. -->
+    <style name="Theme.Bridge" parent="Theme.Material3.DayNight.NoActionBar">
+    </style>
+</resources>

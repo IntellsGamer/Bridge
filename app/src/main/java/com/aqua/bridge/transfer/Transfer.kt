@@ -1,0 +1,733 @@
+package com.aqua.bridge.transfer
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Network
+import com.aqua.bridge.model.SelectedFile
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+
+// ---- Descriptor / QR ----
+
+@Serializable
+data class TransferDescriptor(
+    val v: Int = 1,
+    val session: String,
+    val host: String,
+    val port: Int,
+    val token: String,
+    val expiresAt: Long,
+    val mode: String = DirectMode.SAME_WIFI.wire,
+    val ssid: String? = null,
+    val hotspotPass: String? = null,
+    val fileCount: Int = 0,
+    val totalBytes: Long = 0L,
+    // 1.0.23: the sender's device name, for the per-person folder
+    // on the receiver. Optional: old QR codes have no field, and
+    // the receiver falls back to the flat Downloads/Bridge folder.
+    val senderName: String? = null,
+    // 2.1.0: addresses the sender reported over Bluetooth. Runtime
+    // only, never in a QR (@Transient), so old QR codes still parse
+    // and QR payloads do not grow. The receiver tries these first.
+    @Transient val extraHosts: List<String> = emptyList(),
+    // 2.2.6: the sender's P2P device address (its Wi-Fi Direct MAC),
+    // so the receiver can join the group as a real P2P client. In
+    // the QR, because the receiver needs it before it joins. Null
+    // for hotspot and same-Wi-Fi, and for old QR codes, which keep
+    // the legacy specifier join.
+    val p2pDeviceAddress: String? = null,
+    // 2.2.14: how many leading files the receiver has already
+    // acked. Files download in order, so the done set is always a
+    // prefix (0, 1, 2, …), and a single count carries it — not a
+    // list, which would bloat the QR. The sender is the authority
+    // on what landed, so a "Pair again" QR rebuilt from the server
+    // tells the receiver exactly where to resume, even if the
+    // receiver app was closed and reopened. Old QR codes have no
+    // field, so this defaults to 0 (start from the beginning).
+    val doneCount: Int = 0
+) {
+    fun toQrPayload(): String = Json.encodeToString(this)
+    val isDirect: Boolean get() = DirectMode.fromWire(mode) != DirectMode.SAME_WIFI
+    companion object {
+        fun fromQrPayload(payload: String): TransferDescriptor? = try {
+            val d = Json { ignoreUnknownKeys = true }.decodeFromString<TransferDescriptor>(payload)
+            if (d.v != 1 || d.session.isBlank() || d.host.isBlank() || d.port <= 0 ||
+                d.token.isBlank() || (d.isDirect && d.ssid.isNullOrBlank())
+            ) null else d
+        } catch (e: Exception) {
+            null
+        }
+    }
+}
+
+object QrCode {
+    fun render(payload: String, sizePx: Int = 512): Bitmap {
+        val hints = mapOf(EncodeHintType.MARGIN to 1, EncodeHintType.CHARACTER_SET to "UTF-8")
+        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        for (y in 0 until sizePx) for (x in 0 until sizePx) {
+            bitmap.setPixel(x, y, if (matrix.get(x, y)) Color.BLACK else Color.WHITE)
+        }
+        return bitmap
+    }
+}
+
+// 2.2.14: the length of the contiguous 0..k-1 prefix of a set of
+// acked file indices. Files download in order, so the done set is
+// a prefix; a single count carries it in the QR instead of a list.
+// The prefix is the safe count: it never claims a file is done
+// when an earlier one is not, even if an ack arrived out of order.
+fun ackedPrefixCount(acked: Set<Int>): Int {
+    var k = 0
+    while (k in acked) k++
+    return k
+}
+
+// ---- Manifest: one entry per file, sent as-is, no zip ----
+
+@Serializable
+data class ManifestEntry(val path: String, val size: Long, val sha256: String)
+
+// 1.0.9: acked lists the files the receiver already confirmed it
+// has, hash-verified, so a reconnect resumes instead of restarting.
+@Serializable
+data class PackageManifest(val files: List<ManifestEntry>, val acked: List<Int> = emptyList())
+
+fun sha256File(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    FileInputStream(file).use { input ->
+        val buf = ByteArray(8192)
+        var n: Int
+        while (input.read(buf).also { n = it } != -1) digest.update(buf, 0, n)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+fun sha256Bytes(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it) }
+
+fun sha256Stream(input: java.io.InputStream, output: java.io.OutputStream): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buf = ByteArray(8192)
+    var n: Int
+    while (input.read(buf).also { n = it } != -1) {
+        digest.update(buf, 0, n)
+        output.write(buf, 0, n)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+data class ImportResult(
+    val imported: List<String>,
+    val failed: List<String>,
+    val totalBytes: Long
+)
+
+/** Zip-slip guard: a manifest path must stay inside [destDir]. */
+fun isPathInside(destDir: File, path: String): Boolean {
+    val out = File(destDir, path).canonicalFile
+    return out.path.startsWith(destDir.canonicalFile.path)
+}
+
+/**
+ * 1.0.23: make a device name safe to use as a folder name. Illegal
+ * filename characters and control characters become "_", ".." and "."
+ * (which would escape the folder) become "Unknown device", and the
+ * result is capped at 64 characters so a long device name cannot
+ * make an over-long path.
+ */
+fun sanitizeFolderName(name: String): String {
+    val cleaned = name
+        .map { c -> if (c.code < 0x20 || c in "/\\:*?\"<>|") '_' else c }
+        .joinToString("")
+        .trim()
+        .replace(Regex(" +"), " ")
+        .take(64)
+        .trim()
+    return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "Unknown device" else cleaned
+}
+
+/**
+ * 1.0.23: this device's name for the QR payload. The user-set device
+ * name on Android 12+, otherwise the model name (e.g. SM-T295).
+ * Sanitized, so it is always safe as a folder name.
+ */
+fun senderDeviceName(context: android.content.Context): String {
+    val named = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+        try {
+            android.provider.Settings.Global.getString(
+                context.contentResolver, android.provider.Settings.Global.DEVICE_NAME
+            )
+        } catch (_: Exception) {
+            null
+        }
+    } else {
+        null
+    }
+    return sanitizeFolderName(named?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL)
+}
+
+/**
+ * 1.0.24: live transfer speed, averaged over a short sliding window
+ * so it does not jump with every chunk. Feed it (now, bytes) as the
+ * transfer progresses; bytesPerSecond is 0 until two samples exist.
+ */
+class SpeedMeter {
+    private val samples = ArrayDeque<Pair<Long, Long>>()
+    fun add(nowMs: Long, bytes: Long) {
+        samples.addLast(nowMs to bytes)
+        while (samples.size > 1 && nowMs - samples.first().first > 3000) samples.removeFirst()
+    }
+
+    fun bytesPerSecond(nowMs: Long): Double {
+        if (samples.size < 2) return 0.0
+        val (t0, b0) = samples.first()
+        val (t1, b1) = samples.last()
+        val dt = (t1 - t0) / 1000.0
+        return if (dt > 0) (b1 - b0) / dt else 0.0
+    }
+
+    fun reset() = samples.clear()
+}
+
+/** 1.0.24: the destination for a received file, with dedup. */
+fun uniqueDestination(dest: File, relativePath: String): File {
+    val base = File(dest, relativePath).canonicalFile
+    if (!base.exists()) return base
+    val parent = base.parentFile ?: dest
+    val name = base.name
+    val dot = name.lastIndexOf('.')
+    val stem = if (dot > 0) name.substring(0, dot) else name
+    val ext = if (dot > 0) name.substring(dot) else ""
+    var n = 1
+    while (true) {
+        val candidate = File(parent, "$stem ($n)$ext")
+        if (!candidate.exists()) return candidate
+        n++
+    }
+}
+
+// ---- Temporary local server, ShareIt style, streaming, no zip ----
+//
+// 1.0.3: files are sent as-is over the tunnel, not archived first.
+// The old zip design meant archive, transfer, unarchive, a second
+// copy on disk, and a black freeze while the zip was built. Now the
+// sender serves a manifest (name, size, SHA-256 per file) and then
+// each file on demand, straight from where it lives. The receiver
+// downloads file by file to its final folder, checks each hash as
+// it lands, and a bad file is just re-downloaded, not a whole zip.
+
+class TransferServer(
+    private val files: List<SelectedFile>,
+    private val openFile: (SelectedFile) -> java.io.InputStream,
+    private val sessionId: String,
+    private val token: String,
+    private val expiresAtMs: Long,
+    private val fileCount: Int,
+    private val totalBytes: Long
+) {
+    // 1.0.9: DISCONNECTED means the receiver dropped mid-transfer.
+    // The session stays alive so it can pair again and resume.
+    enum class State { WAITING, DOWNLOADING, DISCONNECTED, COMPLETED, FAILED, EXPIRED, CANCELLED }
+
+    private val _state = MutableStateFlow(State.WAITING)
+    val state: StateFlow<State> = _state.asStateFlow()
+    private val _sentBytes = MutableStateFlow(0L)
+    val sentBytes: StateFlow<Long> = _sentBytes.asStateFlow()
+    // 1.0.9: per-file progress for the sender's transfer screen, and
+    // the set of files the receiver confirmed it has.
+    private val _currentIndex = MutableStateFlow(-1)
+    val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
+    private val _currentSent = MutableStateFlow(0L)
+    val currentSent: StateFlow<Long> = _currentSent.asStateFlow()
+    private val ackedIndices = Collections.synchronizedSet(mutableSetOf<Int>())
+    // 1.0.22: the files the receiver confirmed, as a flow, so the
+    // Send screen can list what has landed, like the Receive
+    // screen lists what arrived.
+    private val _ackedIndices = MutableStateFlow<Set<Int>>(emptySet())
+    val ackedIndicesFlow: StateFlow<Set<Int>> = _ackedIndices.asStateFlow()
+    // 2.2.14: how many leading files the receiver has acked, for
+    // the doneCount in a "Pair again" QR. The server is the
+    // authority on what landed.
+    fun doneCount(): Int = synchronized(ackedIndices) { ackedPrefixCount(ackedIndices) }
+    private val sentByIndex = mutableMapOf<Int, Long>()
+    private var serverSocket: ServerSocket? = null
+    private var thread: Thread? = null
+    private val stopped = AtomicBoolean(false)
+    var port: Int = 0
+        private set
+    // Timer pause: while a download is running, expiry must not cut it off.
+    @Volatile private var downloading = false
+    @Volatile private var expiresAtMsMutable = expiresAtMs
+
+    // 1.0.23: the sender's device name, carried in the QR so the
+    // receiver can file the transfer under Downloads/Bridge/<name>.
+    var senderName: String? = null
+
+    val descriptor: TransferDescriptor
+        get() = TransferDescriptor(
+            session = sessionId, host = localIpv4Address() ?: "0.0.0.0",
+            port = port, token = token, expiresAt = expiresAtMs,
+            fileCount = fileCount, totalBytes = totalBytes,
+            senderName = senderName, doneCount = doneCount()
+        )
+
+    fun descriptorFor(info: DirectNetworkInfo): TransferDescriptor = TransferDescriptor(
+        session = sessionId, host = info.hostIp, port = port, token = token,
+        expiresAt = expiresAtMs, mode = info.mode.wire, ssid = info.ssid,
+        hotspotPass = info.passphrase, fileCount = fileCount, totalBytes = totalBytes,
+        senderName = senderName, p2pDeviceAddress = info.p2pDeviceAddress,
+        doneCount = doneCount()
+    )
+
+    // 1.0.15: stall watchdog. A file stream that stops moving bytes
+    // for 30s is a dead connection, not a slow one: a live receiver
+    // always drains the socket, even slowly. Closing that client
+    // makes the stuck write fail fast, so the sender learns about
+    // the drop in seconds instead of minutes. Only applies while a
+    // file is actually streaming, so the hash/copy gap between files
+    // (the receiver is busy, not gone) never trips it.
+    @Volatile private var lastChunkMs = 0L
+    @Volatile private var activeFileClient: Socket? = null
+    // 1.0.16: the host of the descriptor the sender actually showed,
+    // and the last time any request or chunk arrived. If the shown
+    // host leaves this phone's interfaces, the network the receiver
+    // was told to join is gone, for example the phone joined a Wi-Fi
+    // network and the hotspot was torn down. And if nothing arrives
+    // for 30s while a transfer is in progress, the receiver is gone
+    // even though the network is fine. Both raise DISCONNECTED so
+    // the sender is prompted to show a new QR, instead of waiting
+    // forever for a request that can never arrive.
+    // 2.2.0: was 90s. The receiver now pings every 10s (keep-alive,
+    // Quick Share), so 30s of silence is three missed pings and the
+    // receiver is genuinely gone, not just copying a big file — the
+    // ping runs on its own coroutine, so it keeps arriving during a
+    // copy. A late request still flips the state back to DOWNLOADING,
+    // so a slow receiver only gets a popup, not a lost transfer.
+    @Volatile var shownHost: String? = null
+    @Volatile private var lastActivityMs = 0L
+
+    fun start() {
+        val socket = ServerSocket(0)
+        serverSocket = socket
+        port = socket.localPort
+        socket.soTimeout = 1000
+        lastActivityMs = System.currentTimeMillis()
+        thread = Thread({
+            while (!stopped.get()) {
+                if (!downloading && System.currentTimeMillis() > expiresAtMsMutable) {
+                    _state.value = State.EXPIRED
+                    stop()
+                    break
+                }
+                // 1.0.15: stall watchdog, see the fields above.
+                // 1.0.16: plus the network-death check and the
+                // silence watchdog. A file that just finished leaves
+                // no active stream, so the 30s stream watchdog
+                // cannot see the drop; these two can.
+                if (_state.value == State.DOWNLOADING) {
+                    val now = System.currentTimeMillis()
+                    val stalled = activeFileClient
+                    if (stalled != null && now - lastChunkMs > 30_000) {
+                        try { stalled.close() } catch (_: IOException) { }
+                    } else if (stalled == null) {
+                        val host = shownHost
+                        val addrs = DirectNetworkHelper.interfaceAddresses()
+                        if (host != null && host != "0.0.0.0" && addrs.isNotEmpty() && host !in addrs) {
+                            // The network we advertised is gone.
+                            _state.value = State.DISCONNECTED
+                        } else if (now - lastActivityMs > 30_000) {
+                            // Nothing arrived for 30s: the receiver
+                            // is gone. The receiver pings every 10s,
+                            // so this is three missed pings.
+                            _state.value = State.DISCONNECTED
+                        }
+                    }
+                }
+                val client: Socket = try {
+                    socket.accept()
+                } catch (e: SocketTimeoutException) {
+                    continue
+                } catch (e: IOException) {
+                    break
+                }
+                // 1.0.15: each client on its own thread. Before this
+                // the accept loop handled clients one by one, so a
+                // file stream wedged on a dead connection blocked the
+                // receiver's reconnect (its manifest fetch got no
+                // answer) for the whole 1-2 minutes the write took
+                // to fail. Now a reconnect is answered at once.
+                Thread({ handleClient(client) }, "bridge-transfer-client").also {
+                    it.isDaemon = true; it.start()
+                }
+                if (ackedIndices.size >= files.size && files.isNotEmpty()) break
+            }
+        }, "bridge-transfer-server").also { it.isDaemon = true; it.start() }
+    }
+
+    private fun handleClient(client: Socket) {
+        try {
+            client.soTimeout = 120_000
+            val input = BufferedInputStream(client.getInputStream())
+            val requestLine = readLine(input) ?: return
+            lastActivityMs = System.currentTimeMillis()
+            var line: String?
+            do {
+                line = readLine(input)
+            } while (line != null && line.isNotEmpty())
+            val parts = requestLine.split(" ")
+            if (parts.size < 2 || parts[0] != "GET") {
+                writeResponse(client, 405, "Method Not Allowed", ByteArray(0)); return
+            }
+            val rawPath = parts[1]
+            val path = rawPath.substringBefore("?")
+            val query = rawPath.substringAfter("?", "")
+            val params = query.split("&").mapNotNull {
+                val kv = it.split("=", limit = 2)
+                if (kv.size == 2) kv[0] to kv[1] else null
+            }.toMap()
+            if (params["token"] != token) {
+                writeResponse(client, 404, "Not Found", ByteArray(0)); return
+            }
+            if (!downloading && System.currentTimeMillis() > expiresAtMsMutable) {
+                _state.value = State.EXPIRED
+                writeResponse(client, 410, "Gone", ByteArray(0)); return
+            }
+            when (path) {
+                "/manifest" -> {
+                    val manifest = PackageManifest(
+                        files.map {
+                            ManifestEntry(it.relativePath, it.size, it.sha256 ?: "")
+                        },
+                        synchronized(ackedIndices) { ackedIndices.sorted() }
+                    )
+                    val body = Json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
+                    writeResponse(client, 200, "OK", body, "application/json")
+                }
+                "/ack" -> {
+                    val index = params["i"]?.toIntOrNull() ?: run {
+                        writeResponse(client, 400, "Bad Request", ByteArray(0)); return
+                    }
+                    ackedIndices.add(index)
+                    _ackedIndices.value = ackedIndices.toSet()
+                    if (ackedIndices.size >= files.size && files.isNotEmpty()) {
+                        _state.value = State.COMPLETED
+                        downloading = false
+                        stop()
+                    }
+                    writeResponse(client, 200, "OK", ByteArray(0))
+                }
+                "/file" -> {
+                    val index = params["i"]?.toIntOrNull() ?: run {
+                        writeResponse(client, 400, "Bad Request", ByteArray(0)); return
+                    }
+                    val item = files.getOrNull(index) ?: run {
+                        writeResponse(client, 404, "Not Found", ByteArray(0)); return
+                    }
+                    downloading = true
+                    expiresAtMsMutable = System.currentTimeMillis() + 10 * 60 * 1000
+                    _state.value = State.DOWNLOADING
+                    activeFileClient = client
+                    lastChunkMs = System.currentTimeMillis()
+                    val header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
+                        "Content-Length: ${item.size}\r\nConnection: close\r\n\r\n"
+                    client.getOutputStream().write(header.toByteArray(Charsets.UTF_8))
+                    // 1.0.9: a resumed file is sent again from scratch,
+                    // so this file's sent count resets first, or the
+                    // overall bar would count its bytes twice.
+                    _currentIndex.value = index
+                    _currentSent.value = 0L
+                    sentByIndex[index] = 0L
+                    val buf = ByteArray(8192)
+                    openFile(item).use { fileIn ->
+                        var n: Int
+                        while (fileIn.read(buf).also { n = it } != -1) {
+                            client.getOutputStream().write(buf, 0, n)
+                            lastChunkMs = System.currentTimeMillis()
+                            lastActivityMs = lastChunkMs
+                            val soFar = (sentByIndex[index] ?: 0L) + n
+                            sentByIndex[index] = soFar
+                            _currentSent.value = soFar
+                            _sentBytes.value = sentByIndex.values.sum()
+                        }
+                    }
+                    client.getOutputStream().flush()
+                    // Completion is ack-based now: the receiver confirms
+                    // each file after its hash check, via /ack.
+                }
+                // 2.2.0: keep-alive (Quick Share). The receiver pings
+                // every 10s while a transfer is running, so the sender
+                // knows it is still there and the receiver knows the
+                // sender still answers. lastActivityMs is already set
+                // for every request above, so this just answers.
+                "/ping" -> writeResponse(client, 200, "OK", "pong".toByteArray(Charsets.UTF_8))
+                else -> writeResponse(client, 404, "Not Found", ByteArray(0))
+            }
+        } catch (e: IOException) {
+            // 1.0.9: a dropped connection mid-transfer is not a
+            // failure, it is a pause. The session stays alive so the
+            // receiver can pair again and resume.
+            // 1.0.15: only a dropped FILE stream is a disconnect.
+            // Clients now run on their own threads, so a failed
+            // probe or manifest fetch must not clear the downloading
+            // flag or the state while a file is still streaming.
+            if (client === activeFileClient) {
+                activeFileClient = null
+                downloading = false
+                if (_state.value == State.DOWNLOADING) {
+                    _state.value = State.DISCONNECTED
+                }
+            }
+        } finally {
+            if (client === activeFileClient) activeFileClient = null
+            try { client.close() } catch (_: IOException) { }
+        }
+    }
+
+    private fun readLine(input: BufferedInputStream): String? {
+        val sb = StringBuilder()
+        var c: Int
+        while (input.read().also { c = it } != -1) {
+            if (c == '\n'.code) break
+            if (c != '\r'.code) sb.append(c.toChar())
+            if (sb.length > 4096) return null
+        }
+        return if (c == -1 && sb.isEmpty()) null else sb.toString()
+    }
+
+    private fun writeResponse(client: Socket, code: Int, message: String, body: ByteArray, contentType: String = "text/plain") {
+        val header = "HTTP/1.1 $code $message\r\nContent-Type: $contentType\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+        client.getOutputStream().write(header.toByteArray(Charsets.UTF_8))
+        client.getOutputStream().write(body)
+        client.getOutputStream().flush()
+    }
+
+    fun stop() {
+        if (stopped.compareAndSet(false, true)) {
+            try { serverSocket?.close() } catch (_: IOException) { }
+            if (_state.value == State.WAITING || _state.value == State.DOWNLOADING ||
+                _state.value == State.DISCONNECTED
+            ) {
+                _state.value = State.CANCELLED
+            }
+        }
+    }
+
+    companion object {
+        fun newSessionId(): String {
+            val bytes = ByteArray(12)
+            SecureRandom().nextBytes(bytes)
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        }
+        fun newToken(): String {
+            val bytes = ByteArray(16)
+            SecureRandom().nextBytes(bytes)
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        }
+        fun localIpv4Address(): String? = try {
+            NetworkInterface.getNetworkInterfaces().toList()
+                .flatMap { it.inetAddresses.toList() }
+                .firstOrNull { addr ->
+                    addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress
+                }?.hostAddress
+        } catch (e: Exception) {
+            null
+        }
+    }
+}
+
+object TransferClient {
+    class DownloadException(message: String) : Exception(message)
+
+    // 1.0.21: the connection of the file being downloaded right now,
+    // so Cancel can abort it at once instead of waiting for the read
+    // timeout. Only one download runs at a time on the receiver.
+    @Volatile
+    private var activeConnection: java.net.HttpURLConnection? = null
+
+    /** Abort the download in flight, if any. The blocked read throws
+     * and the retry loop sees the cancel flag and stops. */
+    fun cancelActive() {
+        try { activeConnection?.disconnect() } catch (_: Exception) { }
+    }
+
+    private fun get(
+        descriptor: TransferDescriptor,
+        path: String,
+        connectTimeoutMs: Int = 5_000,
+        network: Network? = null
+    ): java.net.HttpURLConnection {
+        if (System.currentTimeMillis() > descriptor.expiresAt) {
+            throw DownloadException("This transfer session has expired")
+        }
+        val url = java.net.URL("http://${descriptor.host}:${descriptor.port}$path")
+        // 1.0.12: on a direct connection, open the connection ON the
+        // joined network itself. Relying only on the process-wide bind
+        // failed on Ilya's Android 11 receiver: every address on the
+        // hotspot, and the whole subnet sweep, came back unreachable,
+        // which means the packets never went through the hotspot at
+        // all. Network.openConnection is the documented way to pin a
+        // connection to a specifier network. Null (same-Wi-Fi mode)
+        // keeps the old behaviour.
+        val connection = if (network != null) {
+            network.openConnection(url)
+        } else {
+            url.openConnection()
+        } as java.net.HttpURLConnection
+        connection.connectTimeout = connectTimeoutMs
+        connection.readTimeout = 120_000
+        connection.requestMethod = "GET"
+        return connection
+    }
+
+    fun downloadManifest(
+        descriptor: TransferDescriptor,
+        connectTimeoutMs: Int = 5_000,
+        network: Network? = null
+    ): PackageManifest {
+        val connection = get(descriptor, "/manifest?token=${descriptor.token}", connectTimeoutMs, network)
+        try {
+            val code = connection.responseCode
+            if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
+            val json = connection.inputStream.readBytes().toString(Charsets.UTF_8)
+            return Json { ignoreUnknownKeys = true }.decodeFromString<PackageManifest>(json)
+        } catch (e: java.net.SocketTimeoutException) {
+            throw DownloadException(
+                "Could not reach the sender at ${descriptor.host}. " +
+                    "You are not on the same network as the sender, ask the sender to show a new QR."
+            )
+        } catch (e: java.net.ConnectException) {
+            throw DownloadException(
+                "Could not connect to the sender at ${descriptor.host}. " +
+                    "You are not on the same network as the sender, ask the sender to show a new QR."
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Quiet probe for the subnet sweep: the manifest, or null when
+     * this host is not the sender for this transfer. A wrong host
+     * answers with a connection failure or an HTTP error, and the
+     * token in the URL means another Bridge transfer's server also
+     * refuses, so only the right sender ever returns a manifest. */
+    fun probeManifest(
+        descriptor: TransferDescriptor,
+        connectTimeoutMs: Int = 700,
+        network: Network? = null
+    ): PackageManifest? {
+        return try {
+            downloadManifest(descriptor, connectTimeoutMs, network)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Best-effort: tell the sender file [index] arrived and passed
+     * its hash check. A lost ack is harmless, the receiver re-acks
+     * everything it has when it reconnects to resume. */
+    fun ack(descriptor: TransferDescriptor, index: Int, network: Network? = null) {
+        try {
+            val connection = get(descriptor, "/ack?token=${descriptor.token}&i=$index", network = network)
+            try { connection.responseCode } catch (_: Exception) { } finally { connection.disconnect() }
+        } catch (_: Exception) { }
+    }
+
+    /** 2.2.0: keep-alive (Quick Share). A tiny GET the receiver
+     * sends every 10s while a transfer is running, so both sides
+     * know the other is still there. Returns true only on HTTP 200.
+     * Never throws; a failure is just a missed ping. */
+    fun ping(descriptor: TransferDescriptor, network: Network? = null): Boolean {
+        return try {
+            val connection = get(descriptor, "/ping?token=${descriptor.token}", connectTimeoutMs = 5_000, network = network)
+            try { connection.responseCode == 200 } catch (_: Exception) { false } finally { connection.disconnect() }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Download one file, streaming it straight into [output] and
+     * returning its SHA-256. The hash is computed from the bytes
+     * as they arrive, so no re-read is needed to verify it. This
+     * is how the receiver writes directly to its destination
+     * (including an SD card tree) instead of downloading to a
+     * temp file first and copying it over — one write, not two. */
+    fun downloadFileToStream(
+        descriptor: TransferDescriptor,
+        index: Int,
+        output: java.io.OutputStream,
+        network: Network? = null,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): String {
+        return downloadToStream(descriptor, index, output, network, onProgress)
+    }
+
+    private fun downloadToStream(
+        descriptor: TransferDescriptor,
+        index: Int,
+        output: java.io.OutputStream,
+        network: Network?,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): String {
+        val connection = get(descriptor, "/file?token=${descriptor.token}&i=$index", network = network)
+        // 1.0.9: a dead connection must surface in ~30s, not 120s,
+        // so the disconnect popup appears while it still matters.
+        connection.readTimeout = 30_000
+        activeConnection = connection
+        try {
+            val code = connection.responseCode
+            if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
+            val total = connection.contentLengthLong.takeIf { it > 0 } ?: 0L
+            var downloaded = 0L
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(8192)
+            connection.inputStream.use { input ->
+                var n: Int
+                while (input.read(buf).also { n = it } != -1) {
+                    digest.update(buf, 0, n)
+                    output.write(buf, 0, n)
+                    downloaded += n
+                    onProgress(downloaded, total)
+                }
+            }
+            onProgress(downloaded, total)
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (e: java.net.SocketTimeoutException) {
+            throw DownloadException(
+                "Could not reach the sender at ${descriptor.host}. " +
+                    "You are not on the same network as the sender, ask the sender to show a new QR."
+            )
+        } catch (e: java.net.ConnectException) {
+            throw DownloadException(
+                "Could not connect to the sender at ${descriptor.host}. " +
+                    "You are not on the same network as the sender, ask the sender to show a new QR."
+            )
+        } finally {
+            activeConnection = null
+            connection.disconnect()
+        }
+    }
+}

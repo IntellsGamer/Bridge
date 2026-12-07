@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bridge</string>
+    <string name="send">Send</string>
+    <string name="receive">Receive</string>
+    <string name="home">Home</string>
+</resources>
