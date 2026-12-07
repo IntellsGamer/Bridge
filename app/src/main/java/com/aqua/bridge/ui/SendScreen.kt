@@ -21,6 +21,11 @@ import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -1909,38 +1914,52 @@ fun SendScreen(
             // and the label says so. Hotspot has no band, so the row
             // is hidden. The choice is the default for every new
             // P2P group and sticks between launches.
-            if (defaultMode == DirectMode.P2P || defaultMode == DirectMode.AUTO) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            // 2.2.55: the band row animates open (expand + fade) when
+            // it appears, and the hint below it says what each band
+            // is for: 5 GHz is faster, 2.4 GHz is more compatible.
+            AnimatedVisibility(
+                visible = defaultMode == DirectMode.P2P || defaultMode == DirectMode.AUTO,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            if (defaultMode == DirectMode.AUTO) "Frequency Band (Wi-Fi Direct only):"
+                            else "Frequency Band:",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        TextButton(onClick = {
+                            defaultBandMHz = 5180
+                            saveDefaultBandMHz(context, 5180)
+                        }) {
+                            Text(
+                                "5 GHz",
+                                color = if (defaultBandMHz == 5180) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = {
+                            defaultBandMHz = 2437
+                            saveDefaultBandMHz(context, 2437)
+                        }) {
+                            Text(
+                                "2.4 GHz",
+                                color = if (defaultBandMHz == 2437) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     Text(
-                        if (defaultMode == DirectMode.AUTO) "Frequency Band (Wi-Fi Direct only):"
-                        else "Frequency Band:",
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium
+                        "5 GHz is faster, 2.4 GHz is more compatible. Switch to 2.4 GHz if the other device can't connect.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(onClick = {
-                        defaultBandMHz = 5180
-                        saveDefaultBandMHz(context, 5180)
-                    }) {
-                        Text(
-                            "5 GHz",
-                            color = if (defaultBandMHz == 5180) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    TextButton(onClick = {
-                        defaultBandMHz = 2437
-                        saveDefaultBandMHz(context, 2437)
-                    }) {
-                        Text(
-                            "2.4 GHz",
-                            color = if (defaultBandMHz == 2437) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
