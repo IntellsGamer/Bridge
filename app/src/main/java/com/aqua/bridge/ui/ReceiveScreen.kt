@@ -1311,7 +1311,13 @@ fun ReceiveScreen(
                     Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // 2.2.52: the header is one item, but its content
+                    // sits in a Column with the same 12dp gaps the old
+                    // scrolling Column had — without it the title, mode,
+                    // progress and file card stack with no gap at all
+                    // and the spacing looks broken.
                     item {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(if (phase == ReceivePhase.DONE) "Done" else "Receiving…", style = MaterialTheme.typography.headlineMedium)
                     descriptor?.let {
                         val transport = when (DirectMode.fromWire(it.mode)) {
@@ -1410,6 +1416,7 @@ fun ReceiveScreen(
                             color = MaterialTheme.colorScheme.error
                         )
                     }
+                    } // end of the header Column
                     } // end of the header item
                     // 2.2.21: the "Files" heading separates the live
                     // file progress above from the list of files
