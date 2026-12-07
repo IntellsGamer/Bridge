@@ -605,8 +605,10 @@ class P2pClient(context: Context) {
      * scan is what ate the 30s. Quick Share skips the scan the
      * same way: it learns the peer over Bluetooth and connects
      * straight to the known address, and the framework negotiates
-     * the group join. If the direct connect fails (group not up
-     * yet), fall back to discovery and retry once the peer appears.
+     * the group join. (2.2.49: the discovery fallback this paragraph
+     * used to promise is gone — discovery around the connect is what
+     * starved the Provision Discovery exchange, so a failed direct
+     * connect now just fails.)
      *
      * 2.2.47: the 2.2.44 credential join is gone. It connected, but
      * it did not promote the group to the phone's active Wi-Fi (no
@@ -616,34 +618,40 @@ class P2pClient(context: Context) {
      * 17 instant.
      * 2.2.48: the 2.2.43 retries are gone too — one direct try,
      * then the discovery fallback, exactly like 2.2.33.
+     * 2.2.49: NO discovery around the connect at all. Web research
+     * (AOSP WifiP2pServiceImpl): the framework rejects discovery
+     * during group creation — "Discovery will break negotiation".
+     * One connect(), then wait on the connection-changed broadcast
+     * up to the 120s framework deadline. No parallel scan, no
+     * 2s ticks, no discovery fallback, no removeGroup preamble.
+     * The credential join stays reverted; MAC only, like 2.2.33.
      */
     @SuppressLint("MissingPermission")
     suspend fun connect(
         deviceAddress: String,
-        timeoutMs: Long = 30_000
+        timeoutMs: Long = 120_000
     ): String {
         val mgr = manager
             ?: throw DirectConnectionException("Wi-Fi Direct is not available on this device")
         val ch = mgr.initialize(appContext, Looper.getMainLooper(), null)
             ?: throw DirectConnectionException("Wi-Fi Direct could not start")
         channel = ch
-        // A stale connection from a previous transfer blocks connect
-        // with BUSY, so clear it first.
-        try {
-            mgr.removeGroup(ch, null)
-        } catch (_: Exception) { }
-        delay(500)
+        // 2.2.49: no removeGroup preamble. The 500ms wait was not a
+        // state guarantee, and it left a window where discovery could
+        // re-arm. A stale group surfaces as BUSY on connect() instead.
         return try {
             withTimeout(timeoutMs) {
                 suspendCancellableCoroutine { cont ->
                     var connectStarted = false
-                    var directFailed = false
-                    // 2.2.48: the 2.2.43 retries are gone — one direct
-                    // try, then the discovery fallback, like 2.2.33.
-                    // The retries are suspected of resetting the
-                    // pending invitation before the sender's accept
-                    // prompt can be answered, so the prompt never
-                    // stays up.
+                    // 2.2.49: one direct try, no discovery anywhere
+                    // around it. Web research (AOSP WifiP2pServiceImpl):
+                    // the framework rejects discovery during group
+                    // creation — "Discovery will break negotiation" —
+                    // because the Provision Discovery exchange needs
+                    // the radios to rendezvous on a social channel.
+                    // Our parallel scans, 2s ticks and re-scans kept
+                    // the radio channel-hopping, so the GO never got
+                    // the request and never showed the prompt.
                     fun startConnect() {
                         if (connectStarted) return
                         connectStarted = true
@@ -663,47 +671,29 @@ class P2pClient(context: Context) {
                             }
 
                             override fun onFailure(reason: Int) {
-                                if (!directFailed) {
-                                    // One direct try used up — fall
-                                    // back to discovery: allow a retry
-                                    // once the peer appears.
-                                    directFailed = true
-                                    connectStarted = false
-                                    mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
-                                        override fun onSuccess() {}
-                                        override fun onFailure(reason: Int) {}
-                                    })
-                                } else {
-                                    val why = when (reason) {
-                                        WifiP2pManager.BUSY -> "Wi-Fi Direct is busy"
-                                        WifiP2pManager.P2P_UNSUPPORTED -> "Wi-Fi Direct is not supported"
-                                        WifiP2pManager.ERROR -> "Wi-Fi Direct connection failed"
-                                        else -> "Wi-Fi Direct connection failed (code $reason)"
-                                    }
-                                    if (cont.isActive) {
-                                        cont.resumeWithException(DirectConnectionException(why))
-                                    }
+                                // Terminal event — one try only, no
+                                // discovery fallback. A failed direct
+                                // connect means the group is not up or
+                                // the radio is busy; scanning for it
+                                // would only starve the next attempt.
+                                val why = when (reason) {
+                                    WifiP2pManager.BUSY -> "Wi-Fi Direct is busy"
+                                    WifiP2pManager.P2P_UNSUPPORTED -> "Wi-Fi Direct is not supported"
+                                    WifiP2pManager.ERROR -> "Wi-Fi Direct connection failed"
+                                    else -> "Wi-Fi Direct connection failed (code $reason)"
+                                }
+                                if (cont.isActive) {
+                                    cont.resumeWithException(DirectConnectionException(why))
                                 }
                             }
                         })
                     }
                     val filter = IntentFilter().apply {
-                        addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
                         addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
                     }
                     val recv = object : BroadcastReceiver() {
                         override fun onReceive(ctx: Context?, intent: Intent?) {
                             when (intent?.action) {
-                                WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
-                                    if (connectStarted) return
-                                    mgr.requestPeers(ch) { peers ->
-                                        val found = peers.deviceList.any {
-                                            it.deviceAddress.equals(deviceAddress, ignoreCase = true)
-                                        }
-                                        if (found) startConnect()
-                                    }
-                                }
-
                                 WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
                                     val netInfo = intent.getParcelableExtra<NetworkInfo>(
                                         WifiP2pManager.EXTRA_NETWORK_INFO
@@ -729,12 +719,7 @@ class P2pClient(context: Context) {
                     }
                     receiver = recv
                     appContext.registerReceiver(recv, filter)
-                    // 2.2.14: the delayed peer re-check (below) needs
-                    // cancelling if this coroutine is cancelled.
-                    var peerCheckHandler: android.os.Handler? = null
-                    var peerCheck: Runnable? = null
                     cont.invokeOnCancellation {
-                        peerCheck?.let { peerCheckHandler?.removeCallbacks(it) }
                         try {
                             appContext.unregisterReceiver(recv)
                         } catch (_: Exception) { }
@@ -743,73 +728,13 @@ class P2pClient(context: Context) {
                             mgr.cancelConnect(ch, null)
                         } catch (_: Exception) { }
                     }
-                    // 2.2.32: connect DIRECTLY first. The address
-                    // came from the QR, so there is no need to wait
-                    // for a discovery scan to find it — that scan is
-                    // what ate the 30s. If the direct connect fails
-                    // (group not up yet), onFailure falls back to
-                    // discovery below and retries once the peer
-                    // appears. Discovery is the backup, not the
-                    // first step.
+                    // 2.2.49: ONE connect, then wait on the broadcast.
+                    // No discovery, no ticks, no scans — connect()
+                    // stops discovery itself, and an explicit
+                    // stopPeerDiscovery would flush the peer table.
+                    // The framework deadline is 120s; the GO prompt
+                    // needs that long to be seen and answered.
                     startConnect()
-                    mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
-                        override fun onSuccess() {
-                            // The peers broadcast carries the result.
-                        }
-
-                        override fun onFailure(reason: Int) {
-                            startConnect()
-                        }
-                    })
-                    // 2.2.22: patient peer check. The old code asked
-                    // for the peer list once now and once after 2s,
-                    // then waited on PEERS_CHANGED. But discovery
-                    // takes a few seconds to populate, and a single
-                    // scan can miss a group that was not fully
-                    // discoverable yet — so the owner never appeared,
-                    // connect was never attempted, and the receiver
-                    // sat on "connecting to sender" until the 30s
-                    // timeout even though the group was right there
-                    // in the Wi-Fi list. Now the check repeats every
-                    // 2s, and every third tick it kicks off a fresh
-                    // discovery scan, until the owner is found, the
-                    // connect starts, or the timeout hits. The
-                    // broadcast path above is still the fast path.
-                    // The checks are no-ops once this coroutine is
-                    // done (cont no longer active), and they are
-                    // removed on cancel.
-                    fun checkPeers() {
-                        if (cont.isActive && !connectStarted) {
-                            mgr.requestPeers(ch) { peers ->
-                                val found = peers.deviceList.any {
-                                    it.deviceAddress.equals(deviceAddress, ignoreCase = true)
-                                }
-                                if (found) startConnect()
-                            }
-                        }
-                    }
-                    checkPeers()
-                    peerCheckHandler = android.os.Handler(android.os.Looper.getMainLooper())
-                    var tick = 0
-                    peerCheck = Runnable {
-                        if (cont.isActive && !connectStarted) {
-                            tick++
-                            // Fresh scan every third tick (~6s) so a
-                            // group that was not discoverable when the
-                            // first scan ran gets a second chance. A
-                            // scan already running answers BUSY, which
-                            // is fine — the peer check below still runs.
-                            if (tick % 3 == 0) {
-                                mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
-                                    override fun onSuccess() {}
-                                    override fun onFailure(reason: Int) {}
-                                })
-                            }
-                            checkPeers()
-                            peerCheck?.let { peerCheckHandler?.postDelayed(it, 2000) }
-                        }
-                    }
-                    peerCheck?.let { peerCheckHandler?.postDelayed(it, 2000) }
                 }
             }
         } catch (e: TimeoutCancellationException) {

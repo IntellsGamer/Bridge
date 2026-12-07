@@ -1139,7 +1139,7 @@ fun ReceiveScreen(
                         // 2.2.47: MAC direct connect only — the
                         // 2.2.44 credential join is reverted. The
                         // SSID + passphrase no longer go to connect().
-                        val goIp = p2pClient.connect(p2pAddr, 30_000)
+                        val goIp = p2pClient.connect(p2pAddr, 120_000)
                         // 2.2.46: resolve the P2P network itself and
                         // pin the download to it (see downloadNet).
                         val p2pNet = p2pClient.p2pNetwork()
