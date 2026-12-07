@@ -151,7 +151,7 @@ private fun saveNo5GHz(context: Context, no5GHz: Boolean) {
 fun supports5GHzP2p(context: Context): Boolean {
     val wifiManager = try {
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         null
     } ?: return !loadNo5GHz(context)
     if (wifiManager.is5GHzBandSupported != true) {
@@ -170,8 +170,11 @@ fun supports5GHzP2p(context: Context): Boolean {
             // saved "no 5 GHz" (unlock); finding none saves it.
             saveNo5GHz(context, !supports)
             return supports
-        } catch (_: Exception) {
-            // Channels unreadable: keep the saved value.
+        } catch (_: Throwable) {
+            // Channels unreadable — or the call itself missing on
+            // this phone (NoSuchMethod / NoClassDef, an Error not
+            // an Exception, which used to crash the app on launch).
+            // Fall back to the saved value.
             return !loadNo5GHz(context)
         }
     }
