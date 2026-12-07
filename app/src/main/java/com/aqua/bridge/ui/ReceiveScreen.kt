@@ -1136,10 +1136,31 @@ fun ReceiveScreen(
                 val isP2p = DirectMode.fromWire(desc.mode) == DirectMode.P2P
                 if (isP2p && p2pAddr != null) {
                     try {
-                        // 2.2.47: MAC direct connect only — the
-                        // 2.2.44 credential join is reverted. The
-                        // SSID + passphrase no longer go to connect().
-                        val goIp = p2pClient.connect(p2pAddr, 120_000)
+                        // 2.2.50: credential fast join first (15s, one
+                        // retry), then the MAC direct connect (120s)
+                        // as the last resort. The credential join goes
+                        // through AOSP's CONNECTION_FAST branch — no
+                        // Provision Discovery, no WPS — so it is the
+                        // fast path; the 2.2.46 P2P pin binds the
+                        // transfer to the group network, which is what
+                        // 2.2.44 was missing when it crawled.
+                        val goIp = run {
+                            val ssid = desc.ssid
+                            val pass = desc.hotspotPass
+                            if (!ssid.isNullOrBlank() && !pass.isNullOrBlank()) {
+                                try {
+                                    p2pClient.connectWithCredentials(ssid, pass, desc.frequencyMHz)
+                                } catch (_: Exception) {
+                                    try {
+                                        p2pClient.connectWithCredentials(ssid, pass, desc.frequencyMHz)
+                                    } catch (_: Exception) {
+                                        p2pClient.connect(p2pAddr, 120_000)
+                                    }
+                                }
+                            } else {
+                                p2pClient.connect(p2pAddr, 120_000)
+                            }
+                        }
                         // 2.2.46: resolve the P2P network itself and
                         // pin the download to it (see downloadNet).
                         val p2pNet = p2pClient.p2pNetwork()

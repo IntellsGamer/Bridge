@@ -113,7 +113,10 @@ data class DirectNetworkInfo(
     // A legacy join never gets a usable IP from an Android 17
     // group, so the HTTP connect to the owner times out even though
     // Wi-Fi shows connected. Null for hotspot mode.
-    val p2pDeviceAddress: String? = null
+    val p2pDeviceAddress: String? = null,
+    // 2.2.50: the group's live operating frequency in MHz (from
+    // WifiP2pGroup.getFrequency), for the QR. 0 = unknown.
+    val frequencyMHz: Int = 0
 )
 
 class DirectConnectionException(message: String) : Exception(message)
@@ -402,12 +405,31 @@ class WifiDirectManager(context: Context) {
             } catch (_: Exception) { }
             delay(1500)
         }
+        // 2.2.50: pin the group's operating frequency. 5 GHz (5180,
+        // channel 36) if this phone supports it, else 2.4 GHz channel
+        // 6 (2437). The receiver scans only that frequency when it is
+        // in the QR, instead of all channels. The OS may still pick
+        // another frequency, so the QR carries the LIVE value read
+        // back below, not this request.
+        val supports5GHz = try {
+            wifiManager?.is5GHzBandSupported == true
+        } catch (_: Exception) {
+            false
+        }
+        val requestedFreqMHz = if (supports5GHz) 5180 else 2437
+        val groupConfig = WifiP2pConfig.Builder().apply {
+            // setGroupOperatingFrequency is API 29+; older devices
+            // get an unpinned group (the framework picks).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setGroupOperatingFrequency(requestedFreqMHz)
+            }
+        }.build()
         var lastError: DirectConnectionException? = null
         for (attempt in 0..1) {
             try {
                 suspendCancellableCoroutine<Unit> { cont ->
                     mgr.createGroup(
-                        ch,
+                        ch, groupConfig,
                         object : WifiP2pManager.ActionListener {
                             override fun onSuccess() {
                                 if (cont.isActive) cont.resume(Unit)
@@ -491,6 +513,9 @@ class WifiDirectManager(context: Context) {
         group ?: throw DirectConnectionException("Wi-Fi Direct group has no network info")
         val ssid = group.networkName
         val pass = group.passphrase
+        // 2.2.50: the live operating frequency. Do not trust the
+        // requested value — the OS may pick another channel.
+        val freqMHz = group.frequency
         if (ssid.isNullOrBlank() || pass.isNullOrBlank()) {
             stop()
             throw DirectConnectionException("Wi-Fi Direct group gave no network name")
@@ -513,7 +538,7 @@ class WifiDirectManager(context: Context) {
         // can join as a real P2P client. The sender IS the owner, so
         // the owner's address is this phone's P2P address.
         val ownerAddress = group.owner?.deviceAddress?.takeIf { it.isNotBlank() }
-        return DirectNetworkInfo(DirectMode.P2P, ssid, pass, hostIp, ownerAddress)
+        return DirectNetworkInfo(DirectMode.P2P, ssid, pass, hostIp, ownerAddress, freqMHz)
     }
 
     fun stop() {
@@ -594,9 +619,12 @@ class P2pClient(context: Context) {
     private var receiver: BroadcastReceiver? = null
 
     /**
-     * Connect to the group owner at [deviceAddress] and return its IP
-     * address, the host to download from. Throws on failure or
-     * timeout.
+     * One single-shot connect() with the given config, then wait on
+     * the connection-changed broadcast for the group owner's IP.
+     * Shared by both join paths below: the credential fast join
+     * (primary) and the MAC direct connect (last resort). No
+     * discovery anywhere around it — see 2.2.49. Throws on failure
+     * or timeout.
      *
      * 2.2.32: connect DIRECTLY first, like Quick Share. The QR
      * already carries the sender's P2P device address, so there is
@@ -625,11 +653,19 @@ class P2pClient(context: Context) {
      * up to the 120s framework deadline. No parallel scan, no
      * 2s ticks, no discovery fallback, no removeGroup preamble.
      * The credential join stays reverted; MAC only, like 2.2.33.
+     * 2.2.50: the credential fast join is PRIMARY again (see
+     * connectWithCredentials). Research verdict: the MAC+PBC path
+     * cannot be made fast — random Search/Listen rendezvous plus
+     * WPS, no API knob — while the credential join goes through
+     * AOSP's CONNECTION_FAST branch: no Provision Discovery, no GO
+     * negotiation, no WPS. The 2.2.44 no-icon/slow problem is
+     * addressed by the 2.2.46 P2P pin, which binds the transfer to
+     * the group network. Both paths go through connectOnce.
      */
     @SuppressLint("MissingPermission")
-    suspend fun connect(
-        deviceAddress: String,
-        timeoutMs: Long = 120_000
+    private suspend fun connectOnce(
+        config: WifiP2pConfig,
+        timeoutMs: Long
     ): String {
         val mgr = manager
             ?: throw DirectConnectionException("Wi-Fi Direct is not available on this device")
@@ -655,15 +691,6 @@ class P2pClient(context: Context) {
                     fun startConnect() {
                         if (connectStarted) return
                         connectStarted = true
-                        // 2.2.47: MAC direct connect only (2.2.33).
-                        // The 2.2.44 credential join is reverted: it
-                        // connected but never promoted the group to
-                        // the phone's active Wi-Fi, so the transfer
-                        // crawled and dropped.
-                        val config = WifiP2pConfig().apply {
-                            this.deviceAddress = deviceAddress
-                            wps.setup = WpsInfo.PBC
-                        }
                         mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
                             override fun onSuccess() {
                                 // The connection broadcast is the real
@@ -750,6 +777,50 @@ class P2pClient(context: Context) {
             } catch (_: Exception) { }
             receiver = null
         }
+    }
+
+    /** 2.2.49: MAC direct connect (2.2.33 behaviour) — the last
+     * resort. One try, no discovery, 120s broadcast wait.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun connect(
+        deviceAddress: String,
+        timeoutMs: Long = 120_000
+    ): String {
+        val config = WifiP2pConfig().apply {
+            this.deviceAddress = deviceAddress
+            wps.setup = WpsInfo.PBC
+        }
+        return connectOnce(config, timeoutMs)
+    }
+
+    /** 2.2.50: credential fast join — the primary path. The QR
+     * carries the group's SSID, passphrase and live frequency, so
+     * this goes through AOSP's CONNECTION_FAST branch: no Provision
+     * Discovery, no GO negotiation, no WPS, no prompt — just a
+     * normal Wi-Fi join, on one frequency when frequencyMHz > 0.
+     * 15s budget: a join that needs longer is a failed join.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun connectWithCredentials(
+        ssid: String,
+        passphrase: String,
+        frequencyMHz: Int,
+        timeoutMs: Long = 15_000
+    ): String {
+        val config = WifiP2pConfig.Builder()
+            .setNetworkName(ssid)
+            .setPassphrase(passphrase)
+            .enablePersistentMode(false)
+            .apply {
+                // setGroupOperatingFrequency is API 29+; older devices
+                // scan all frequencies.
+                if (frequencyMHz > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setGroupOperatingFrequency(frequencyMHz)
+                }
+            }
+            .build()
+        return connectOnce(config, timeoutMs)
     }
 
     /** 2.2.46: the Network behind the P2P group, so the download can be

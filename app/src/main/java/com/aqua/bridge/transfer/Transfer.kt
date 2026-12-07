@@ -58,6 +58,11 @@ data class TransferDescriptor(
     // for hotspot and same-Wi-Fi, and for old QR codes, which keep
     // the legacy specifier join.
     val p2pDeviceAddress: String? = null,
+    // 2.2.50: the group's live operating frequency in MHz, so the
+    // receiver's credential join scans one frequency instead of all
+    // of them (setGroupOperatingFrequency). 0 = unknown (old QRs),
+    // and the receiver then scans all frequencies.
+    val frequencyMHz: Int = 0,
     // 2.2.14: how many leading files the receiver has already
     // acked. Files download in order, so the done set is always a
     // prefix (0, 1, 2, …), and a single count carries it — not a
@@ -300,7 +305,7 @@ class TransferServer(
         expiresAt = expiresAtMs, mode = info.mode.wire, ssid = info.ssid,
         hotspotPass = info.passphrase, fileCount = fileCount, totalBytes = totalBytes,
         senderName = senderName, p2pDeviceAddress = info.p2pDeviceAddress,
-        doneCount = doneCount()
+        frequencyMHz = info.frequencyMHz, doneCount = doneCount()
     )
 
     // 1.0.15: stall watchdog. A file stream that stops moving bytes
