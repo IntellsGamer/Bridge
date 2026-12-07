@@ -27,6 +27,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -68,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -322,13 +324,29 @@ fun SendScreen(
     // the QR shows first. Hotspot unless the sender picked Wi-Fi
     // Direct. Persisted, so the choice sticks between launches.
     var defaultMode by remember { mutableStateOf(loadDefaultTransferMode(context)) }
+    // 2.2.56: whether this phone can host a 5 GHz P2P group.
+    // A 2.4 GHz-only phone (Nokia G20) reports false here; on it
+    // the 5 GHz option is greyed out in the band bar and in the
+    // QR dialog, and the saved default is forced to 2.4 GHz.
+    val supports5GHz = remember {
+        try {
+            (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
+                ?.is5GHzBandSupported == true
+        } catch (_: Exception) {
+            false
+        }
+    }
     // 2.2.54: the sender's default Wi-Fi Direct band, in MHz
     // (5180 = 5 GHz, 2437 = 2.4 GHz). The band bar below sets it,
     // and every P2P group start uses it — the first start, the
     // fallback, and the QR dialog's "Try Wi-Fi Direct". The QR
     // dialog's manual band switch only changes the current group,
     // not this default.
-    var defaultBandMHz by remember { mutableStateOf(loadDefaultBandMHz(context)) }
+    var defaultBandMHz by remember {
+        mutableStateOf(
+            loadDefaultBandMHz(context).let { if (supports5GHz) it else 2437 }
+        )
+    }
     var ssid by state.ssid
     // 1.0.20: Share to Windows. Same-Wi-Fi only, no hotspot or
     // Wi-Fi Direct: the PC cannot join the phone's hotspot by
@@ -1917,12 +1935,17 @@ fun SendScreen(
             // 2.2.55: the band row animates open (expand + fade) when
             // it appears, and the hint below it says what each band
             // is for: 5 GHz is faster, 2.4 GHz is more compatible.
+            // 2.2.56: the band buttons are compact clickable text,
+            // not tall TextButtons — the 40dp buttons pushed the
+            // hint too far down and it looked detached. The hint
+            // now sits 2dp under the label. 5 GHz is greyed out
+            // (disabled) on a phone that cannot host 5 GHz.
             AnimatedVisibility(
                 visible = defaultMode == DirectMode.P2P || defaultMode == DirectMode.AUTO,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1934,26 +1957,33 @@ fun SendScreen(
                             Modifier.weight(1f),
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        TextButton(onClick = {
-                            defaultBandMHz = 5180
-                            saveDefaultBandMHz(context, 5180)
-                        }) {
-                            Text(
-                                "5 GHz",
-                                color = if (defaultBandMHz == 5180) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        TextButton(onClick = {
-                            defaultBandMHz = 2437
-                            saveDefaultBandMHz(context, 2437)
-                        }) {
-                            Text(
-                                "2.4 GHz",
-                                color = if (defaultBandMHz == 2437) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            "5 GHz",
+                            modifier = Modifier
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(enabled = supports5GHz) {
+                                    defaultBandMHz = 5180
+                                    saveDefaultBandMHz(context, 5180)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            color = if (!supports5GHz) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            else if (defaultBandMHz == 5180) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            "2.4 GHz",
+                            modifier = Modifier
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable {
+                                    defaultBandMHz = 2437
+                                    saveDefaultBandMHz(context, 2437)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            color = if (defaultBandMHz == 2437) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
                     Text(
                         "5 GHz is faster, 2.4 GHz is more compatible. Switch to 2.4 GHz if the other device can't connect.",
@@ -2266,14 +2296,15 @@ fun SendScreen(
                             // works with every Wi-Fi Direct device.
                             // Tapping recreates the group on the
                             // other band and shows a new QR to scan.
-                            // If no receiver connects in 30s the
-                            // sender downgrades on its own, so this
-                            // button is the manual way to do it now.
+                            // 2.2.56: "Switch to 5 GHz" is greyed
+                            // out on a phone that cannot host 5 GHz
+                            // (2.4 GHz-only); switching down to
+                            // 2.4 GHz is always allowed.
                             if (mode == DirectMode.P2P && p2pFreqMHz > 0) {
                                 val on5GHz = p2pFreqMHz >= 5000
                                 OutlinedButton(
                                     onClick = { switchBand(if (on5GHz) 2437 else 5180) },
-                                    enabled = !switchingBand
+                                    enabled = !switchingBand && (on5GHz || supports5GHz)
                                 ) {
                                     Text(
                                         if (switchingBand) "Switching…"
