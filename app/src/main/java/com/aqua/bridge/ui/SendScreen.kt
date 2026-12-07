@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -63,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,6 +113,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -466,6 +469,15 @@ fun SendScreen(
     // can only fall through to Wi-Fi Direct.
     var missingRequirements by remember { mutableStateOf<List<String>>(emptyList()) }
     var showRequirementsDialog by remember { mutableStateOf(false) }
+    // 2.2.60: back-button warning on the transfer page, and the
+    // "Send more files" warning when the receiver has not said
+    // /done yet. Both are confirm dialogs, not silent cancels.
+    var showLeaveDialog by remember { mutableStateOf(false) }
+    var showReceiverNotDoneDialog by remember { mutableStateOf(false) }
+    // 2.2.60: whether the receiver has said it is fully done.
+    // Read from the server's flow so the button enables the
+    // moment /done arrives.
+    val receiverDone by (server?.receiverDone ?: MutableStateFlow(false)).collectAsState()
 
     // 1.0.7: the hotspot and Wi-Fi Direct both need NEARBY_WIFI_DEVICES
     // on Android 13+, and the Send screen never asked for it, so on a
@@ -2019,10 +2031,20 @@ fun SendScreen(
             }
         }
         // 1.0.15: Send more sits in the bottom bar too, like Show QR.
+        // 2.2.60: if the receiver has not said /done yet, warn
+        // first — starting a new share closes the connection and
+        // may leave it stuck at 100%. Once /done arrives the
+        // button just works.
         if (phase == SendPhase.COMPLETED) {
             Spacer(Modifier.height(12.dp))
             Button(
-                onClick = { phase = SendPhase.PICKING; onSelectedChange(emptyList()); skipped = 0; payload = null },
+                onClick = {
+                    if (receiverDone) {
+                        phase = SendPhase.PICKING; onSelectedChange(emptyList()); skipped = 0; payload = null
+                    } else {
+                        showReceiverNotDoneDialog = true
+                    }
+                },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Send more files") }
         }
@@ -2389,6 +2411,61 @@ fun SendScreen(
                     )
                     Button(onClick = { pairAgain() }) { Text("Pair again") }
                     OutlinedButton(onClick = { cancelTransfer() }) { Text("Cancel") }
+                }
+            }
+        }
+    }
+
+    // 2.2.60: back-button warning on the transfer page. While a
+    // transfer is running, back does not just leave — it warns
+    // first, because leaving cancels the transfer for the other
+    // phone too. "Leave" cancels and closes the app; "Stay"
+    // dismisses and the transfer keeps going.
+    val transferActive = phase == SendPhase.PREPARING || phase == SendPhase.WAITING || phase == SendPhase.DOWNLOADING
+    BackHandler(enabled = transferActive) { showLeaveDialog = true }
+    if (showLeaveDialog) {
+        Dialog(onDismissRequest = { showLeaveDialog = false }) {
+            Card {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Leave the transfer?", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "The other phone is still downloading. Leaving now cancels the transfer.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { showLeaveDialog = false }) { Text("Stay") }
+                        Button(onClick = {
+                            showLeaveDialog = false
+                            cancelTransfer()
+                            (context as? Activity)?.finish()
+                        }) { Text("Leave") }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2.2.60: "Send more files" while the receiver has not said
+    // /done yet. Starting a new share closes this connection, and
+    // the other phone may still be finalising the last file at
+    // 100%. Warn first; if the receiver has said /done, the
+    // button just works with no dialog.
+    if (showReceiverNotDoneDialog) {
+        Dialog(onDismissRequest = { showReceiverNotDoneDialog = false }) {
+            Card {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("The other phone is not done yet", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "It has not confirmed it finished the last file. Starting a new share now will close this connection and may leave it stuck at 100%.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { showReceiverNotDoneDialog = false }) { Text("Wait") }
+                        Button(onClick = {
+                            showReceiverNotDoneDialog = false
+                            phase = SendPhase.PICKING; onSelectedChange(emptyList()); skipped = 0; payload = null
+                        }) { Text("Send more anyway") }
+                    }
                 }
             }
         }

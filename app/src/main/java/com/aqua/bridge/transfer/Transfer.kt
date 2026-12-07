@@ -274,6 +274,13 @@ class TransferServer(
     // screen lists what arrived.
     private val _ackedIndices = MutableStateFlow<Set<Int>>(emptySet())
     val ackedIndicesFlow: StateFlow<Set<Int>> = _ackedIndices.asStateFlow()
+    // 2.2.60: the receiver is fully done — every file verified
+    // AND finalised (renamed, imported). It says so with /done.
+    // Until then the sender must not close the connection, even
+    // when every file is acked, or the receiver is left stuck
+    // at 100% mid-finalise. False until /done arrives.
+    private val _receiverDone = MutableStateFlow(false)
+    val receiverDone: StateFlow<Boolean> = _receiverDone.asStateFlow()
     // 2.2.14: how many leading files the receiver has acked, for
     // the doneCount in a "Pair again" QR. The server is the
     // authority on what landed.
@@ -459,9 +466,31 @@ class TransferServer(
                     if (ackedIndices.size >= files.size && files.isNotEmpty()) {
                         _state.value = State.COMPLETED
                         downloading = false
-                        stop()
+                        // 2.2.60: do NOT stop yet. Every file is
+                        // verified, but the receiver may still be
+                        // finalising (rename, import). It sends
+                        // /done when it is fully done, and only
+                        // then is the connection safe to close.
+                        // If it never sends /done (an old
+                        // receiver), stop after 30s so the server
+                        // does not stay up forever.
+                        Thread {
+                            Thread.sleep(30_000)
+                            if (!_receiverDone.value) stop()
+                        }.apply { isDaemon = true }.start()
                     }
                     writeResponse(client, 200, "OK", ByteArray(0))
+                }
+                "/done" -> {
+                    // 2.2.60: the receiver is fully done. Safe to
+                    // close the connection now.
+                    _receiverDone.value = true
+                    writeResponse(client, 200, "OK", ByteArray(0))
+                    // Stop after the response has a moment to flush.
+                    Thread {
+                        Thread.sleep(500)
+                        stop()
+                    }.apply { isDaemon = true }.start()
                 }
                 "/file" -> {
                     val index = params["i"]?.toIntOrNull() ?: run {
@@ -704,6 +733,19 @@ object TransferClient {
     fun ack(descriptor: TransferDescriptor, index: Int, network: Network? = null) {
         try {
             val connection = get(descriptor, "/ack?token=${descriptor.token}&i=$index", network = network)
+            try { connection.responseCode } catch (_: Exception) { } finally { connection.disconnect() }
+        } catch (_: Exception) { }
+    }
+
+    /** 2.2.60: tell the sender the receiver is fully done — every
+     * file verified AND finalised. Until the sender hears this it
+     * keeps the connection open, so "Send more files" cannot kill
+     * a receiver still finalising the last file at 100%.
+     * Best-effort; a failure just means the sender falls back to
+     * its 30s timeout. Never throws. */
+    fun done(descriptor: TransferDescriptor, network: Network? = null) {
+        try {
+            val connection = get(descriptor, "/done?token=${descriptor.token}", network = network)
             try { connection.responseCode } catch (_: Exception) { } finally { connection.disconnect() }
         } catch (_: Exception) { }
     }

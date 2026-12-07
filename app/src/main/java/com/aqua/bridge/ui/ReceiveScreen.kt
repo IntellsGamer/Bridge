@@ -1105,6 +1105,12 @@ fun ReceiveScreen(
                         TransferClient.ack(workingDesc, i, network = downloadNet())
                     }
                     delay(1000)
+                    // 2.2.60: tell the sender the receiver is fully
+                    // done — every file verified AND finalised.
+                    // Until the sender hears this it keeps the
+                    // connection open, so it cannot kill a receiver
+                    // still finalising the last file at 100%.
+                    TransferClient.done(workingDesc, network = downloadNet())
                 }
                 withContext(Dispatchers.Main) {
                     reconnecting = false
