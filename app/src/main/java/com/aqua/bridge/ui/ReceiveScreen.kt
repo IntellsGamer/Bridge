@@ -222,6 +222,16 @@ data class ActiveDownload(val index: Int, val name: String, val downloaded: Long
 const val SMALL_FILE_MAX_BYTES = 15L * 1024 * 1024
 const val PARALLEL_DOWNLOADS = 3
 
+// 2.2.54: one file's download outcome, for the parallel batches.
+// Done carries the saved path and size; Failed means all 3
+// attempts failed (a connection problem, stops the transfer);
+// Rejected is a zip-slip bad path (per-file, does not stop it).
+sealed interface FileOutcome {
+    data class Done(val savedPath: String, val size: Long) : FileOutcome
+    data class Failed(val path: String) : FileOutcome
+    data class Rejected(val path: String) : FileOutcome
+}
+
 // 2.2.54: the next batch of file indices to download together.
 // Small files go up to 3 at a time; a large file goes alone.
 // Skips indices already completed. Returns the batch and the
@@ -913,11 +923,6 @@ fun ReceiveScreen(
                 // (index -> bytes so far); downloadedBytes is the
                 // completed total plus the in-flight sum.
                 val inFlight = java.util.concurrent.ConcurrentHashMap<Int, Long>()
-                sealed interface FileOutcome {
-                    data class Done(val savedPath: String, val size: Long) : FileOutcome
-                    data class Failed(val path: String) : FileOutcome
-                    data class Rejected(val path: String) : FileOutcome
-                }
                 // One file's download: guards, dedup, retries, hash,
                 // ack. Does not touch the shared lists — it returns
                 // the outcome and the caller applies it.
