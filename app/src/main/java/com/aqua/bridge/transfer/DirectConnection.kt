@@ -136,15 +136,47 @@ fun saveP2p5ghzFailed(context: Context, failed: Boolean) {
         .apply()
 }
 
-/** Can this phone host a 5 GHz P2P group: the API check, and no observed fallback to 2.4 GHz. */
+/** Can this phone host a 5 GHz P2P group.
+ *
+ * 2.2.58: the real check. `is5GHzBandSupported` alone lies on some
+ * 2.4 GHz-only phones (Nokia G20): the chipset reports 5 GHz even
+ * though the phone cannot host a 5 GHz group. The proper check — the
+ * one the AOSP Settings app uses for its 5 GHz hotspot toggle — is
+ * to also ask for usable 5 GHz channels: `getUsableChannels` (API
+ * 30+) returns an empty list on a 2.4 GHz-only phone, even when the
+ * chipset check says true. So: chipset support AND at least one
+ * usable 5 GHz channel in P2P group-owner / SoftAP mode. If the
+ * channel list cannot be read (permission, location off), fall back
+ * to the chipset check plus the learned flag below.
+ *
+ * The learned flag is kept as a backstop: if a group requested on
+ * 5 GHz actually comes up on 2.4 GHz, that proves the phone cannot
+ * host 5 GHz, and 5 GHz stays off even if the channel list was
+ * unreadable. A later group that does come up on 5 GHz clears it.
+ */
 fun supports5GHzP2p(context: Context): Boolean {
-    val api = try {
-        (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
-            ?.is5GHzBandSupported == true
+    val wifiManager = try {
+        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     } catch (_: Exception) {
-        false
+        null
+    } ?: return false
+    if (wifiManager.is5GHzBandSupported != true) return false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        try {
+            val channels = wifiManager.getUsableChannels(
+                android.net.wifi.WifiScanner.WIFI_BAND_5_GHZ_WITH_DFS,
+                android.net.wifi.WifiAvailableChannel.OP_MODE_P2P_GO or
+                    android.net.wifi.WifiAvailableChannel.OP_MODE_SAP
+            )
+            // A readable, non-empty list is the answer: 5 GHz is
+            // usable. An empty list means no usable 5 GHz channels.
+            return channels.isNotEmpty()
+        } catch (_: Exception) {
+            // Permission, location off, or unsupported: fall through
+            // to the chipset check + learned flag.
+        }
     }
-    return api && !loadP2p5ghzFailed(context)
+    return !loadP2p5ghzFailed(context)
 }
 
 data class DirectNetworkInfo(
