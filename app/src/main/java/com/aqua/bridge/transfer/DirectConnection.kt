@@ -375,24 +375,10 @@ class WifiDirectManager(context: Context) {
         val ch = mgr.initialize(appContext, Looper.getMainLooper(), null)
             ?: throw DirectConnectionException("Wi-Fi Direct could not start")
         channel = ch
-        // 2.2.44: prime the P2P stack (Bada's primeP2pChannel).
-        // Some OEM builds lazily enable the P2P stack, and a short
-        // discover-then-stop wakes it up so createGroup works
-        // instead of failing on a half-asleep radio. Bounded to
-        // ~1s; never blocks the transfer on it.
-        try {
-            mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {}
-                override fun onFailure(reason: Int) {}
-            })
-            delay(1000)
-            try {
-                mgr.stopPeerDiscovery(ch, object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() {}
-                    override fun onFailure(reason: Int) {}
-                })
-            } catch (_: Exception) { }
-        } catch (_: Exception) { }
+        // 2.2.48: the 2.2.44 prime is gone. It ran discoverPeers +
+        // a 1s wait before createGroup to wake a lazy P2P stack,
+        // but the sender already retries createGroup, and the
+        // waits are suspected of breaking the invitation prompt.
         // 1.0.12: snapshot the addresses before the group starts, so
         // the fresh one after it starts can be told apart from the
         // mobile-data address that was already there.
@@ -627,7 +613,9 @@ class P2pClient(context: Context) {
      * Wi-Fi icon), so the transfer crawled and dropped mid-transfer
      * — every version since 2.2.44 made it worse. Back to the MAC
      * direct connect first, the 2.2.33 behaviour that made Android
-     * 17 instant, with the 2.2.43 retries kept.
+     * 17 instant.
+     * 2.2.48: the 2.2.43 retries are gone too — one direct try,
+     * then the discovery fallback, exactly like 2.2.33.
      */
     @SuppressLint("MissingPermission")
     suspend fun connect(
@@ -650,16 +638,12 @@ class P2pClient(context: Context) {
                 suspendCancellableCoroutine { cont ->
                     var connectStarted = false
                     var directFailed = false
-                    // 2.2.43: the direct connect used to get one try
-                    // and then fall back to discovery, which is the
-                    // slow path on old devices — the peer can take
-                    // forever to appear in a scan, so the second
-                    // attempt never happened. The group usually just
-                    // needs a few more seconds to start beaconing,
-                    // so retry the direct connect a few times first.
-                    var directRetriesLeft = 3
-                    var retryHandler: android.os.Handler? = null
-                    var retryRunnable: Runnable? = null
+                    // 2.2.48: the 2.2.43 retries are gone — one direct
+                    // try, then the discovery fallback, like 2.2.33.
+                    // The retries are suspected of resetting the
+                    // pending invitation before the sender's accept
+                    // prompt can be answered, so the prompt never
+                    // stays up.
                     fun startConnect() {
                         if (connectStarted) return
                         connectStarted = true
@@ -679,24 +663,10 @@ class P2pClient(context: Context) {
                             }
 
                             override fun onFailure(reason: Int) {
-                                if (!directFailed && directRetriesLeft > 0) {
-                                    // Retry the direct connect after
-                                    // 2s — the group may not be
-                                    // beaconing yet. Discovery keeps
-                                    // running in parallel as the
-                                    // backup, and the peer-appeared
-                                    // path below still works.
-                                    directRetriesLeft--
-                                    connectStarted = false
-                                    retryHandler = android.os.Handler(android.os.Looper.getMainLooper())
-                                    retryRunnable = Runnable {
-                                        if (cont.isActive && !connectStarted) startConnect()
-                                    }
-                                    retryRunnable?.let { retryHandler?.postDelayed(it, 2000) }
-                                } else if (!directFailed) {
-                                    // Retries used up — fall back to
-                                    // discovery: allow a retry once
-                                    // the peer appears.
+                                if (!directFailed) {
+                                    // One direct try used up — fall
+                                    // back to discovery: allow a retry
+                                    // once the peer appears.
                                     directFailed = true
                                     connectStarted = false
                                     mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
@@ -765,7 +735,6 @@ class P2pClient(context: Context) {
                     var peerCheck: Runnable? = null
                     cont.invokeOnCancellation {
                         peerCheck?.let { peerCheckHandler?.removeCallbacks(it) }
-                        retryRunnable?.let { retryHandler?.removeCallbacks(it) }
                         try {
                             appContext.unregisterReceiver(recv)
                         } catch (_: Exception) { }
