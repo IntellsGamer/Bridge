@@ -417,13 +417,27 @@ class WifiDirectManager(context: Context) {
             false
         }
         val requestedFreqMHz = if (supports5GHz) 5180 else 2437
-        val groupConfig = WifiP2pConfig.Builder().apply {
-            // setGroupOperatingFrequency is API 29+; older devices
-            // get an unpinned group (the framework picks).
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                setGroupOperatingFrequency(requestedFreqMHz)
-            }
-        }.build()
+        // 2.2.51: the createGroup config needs an explicit network
+        // name and passphrase — a config with nulls fails with
+        // "network name should be non empty" (only the no-arg
+        // createGroup generates them). Random each time, like the
+        // framework used to do: "DIRECT-xy-Bridge" + a 16-char
+        // passphrase.
+        val secureRandom = java.security.SecureRandom()
+        fun randomAlphanumeric(n: Int): String {
+            val chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+            return (1..n).map { chars[secureRandom.nextInt(chars.length)] }.joinToString("")
+        }
+        val groupConfig = WifiP2pConfig.Builder()
+            .setNetworkName("DIRECT-" + randomAlphanumeric(2) + "-Bridge")
+            .setPassphrase(randomAlphanumeric(16))
+            .apply {
+                // setGroupOperatingFrequency is API 29+; older devices
+                // get an unpinned group (the framework picks).
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setGroupOperatingFrequency(requestedFreqMHz)
+                }
+            }.build()
         var lastError: DirectConnectionException? = null
         for (attempt in 0..1) {
             try {
