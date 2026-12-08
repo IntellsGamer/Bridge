@@ -1,6 +1,5 @@
 package com.aqua.bridge.transfer
 
-import net.jpountz.xxhash.XXHashFactory
 import android.content.Context
 import android.net.Uri
 import android.webkit.MimeTypeMap
@@ -298,13 +297,13 @@ class TreeDest(
     override fun hash(relativePath: String): String? {
         val file = findFile(relativePath) ?: return null
         return try {
-            val hash = XXHashFactory.fastestInstance().newStreamingHash64(0)
+            val hash = XxHash64.Streaming()
             context.contentResolver.openInputStream(file.uri)?.use { input ->
                 val buf = ByteArray(IO_BUFFER_SIZE)
                 var n: Int
                 while (input.read(buf).also { n = it } != -1) hash.update(buf, 0, n)
             } ?: return null
-            "%016x".format(hash.value)
+            hash.value.toXxHashHex()
         } catch (_: Exception) {
             null
         }

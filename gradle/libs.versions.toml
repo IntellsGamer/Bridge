@@ -17,7 +17,6 @@ playServicesMlkitBarcode = "18.3.1"
 mlkitBarcode = "17.3.0"
 kotlinxSerialization = "1.6.3"
 coil = "2.7.0"
-lz4 = "1.8.0"
 junit = "4.13.2"
 coroutinesTest = "1.8.1"
 
@@ -54,7 +53,6 @@ play-services-mlkit-barcode-scanning = { group = "com.google.android.gms", name 
 mlkit-barcode-scanning = { group = "com.google.mlkit", name = "barcode-scanning", version.ref = "mlkitBarcode" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
-lz4-java = { group = "org.lz4", name = "lz4-java", version.ref = "lz4" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutinesTest" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version = "1.0.1" }
