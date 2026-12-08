@@ -73,7 +73,7 @@ class TransferPackageTest {
         val back = Json.decodeFromString<PackageManifest>(json)
         assertEquals(2, back.files.size)
         assertEquals("Movies/test.mp4", back.files[0].path)
-        assertEquals("aabbcc", back.files[0].sha256)
+        assertEquals("aabbcc", back.files[0].xxhash)
     }
 
     @Test fun manifestRoundTripKeepsAcked() {
@@ -104,7 +104,7 @@ class TransferPackageTest {
         val manifest = PackageManifest(listOf(
             ManifestEntry("a.txt", 5L, "deadbeef")
         ))
-        assertEquals("deadbeef", manifest.files[0].sha256)
+        assertEquals("deadbeef", manifest.files[0].xxhash)
     }
 
     @Test fun senderNameSurvivesQrRoundTrip() {

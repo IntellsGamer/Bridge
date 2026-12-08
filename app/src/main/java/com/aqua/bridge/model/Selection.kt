@@ -1,6 +1,6 @@
 package com.aqua.bridge.model
 
-import java.security.MessageDigest
+import net.jpountz.xxhash.XXHashFactory
 
 /**
  * One picked file, from a direct path (full file access) or a SAF Uri.
@@ -15,7 +15,7 @@ data class SelectedFile(
     val lastModified: Long = 0L,
     val uriString: String? = null,
     val filePath: String? = null,
-    val sha256: String? = null
+    val xxhash: String? = null
 ) {
     /** Dedup key: same file picked twice, by path or by content identity. */
     val dedupKey: String
@@ -110,9 +110,8 @@ fun truncatePath(text: String, maxLength: Int = 42): String {
     return "..." + text.takeLast(maxLength - 3)
 }
 
-fun sha256(bytes: ByteArray): String =
-    MessageDigest.getInstance("SHA-256").digest(bytes)
-        .joinToString("") { "%02x".format(it) }
+fun xxhash(bytes: ByteArray): String =
+    "%016x".format(XXHashFactory.fastestInstance().hash64().hash(bytes, 0, bytes.size, 0))
 
 /** 1.0.32: the message for a manifest fetch that found no sender.
  * A network that was lost and could not be rejoined says so plainly

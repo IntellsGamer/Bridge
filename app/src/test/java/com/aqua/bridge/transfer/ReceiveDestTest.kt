@@ -49,10 +49,10 @@ class ReceiveDestTest {
         val base = tempDir()
         val dest = FileDest(base)
         val data = "hello".toByteArray()
-        val expected = sha256Bytes(data)
+        val expected = xxhashBytes(data)
         val ok = dest.streamFile("photo.jpg", expected) { output ->
             output.write(data)
-            sha256Bytes(data)
+            xxhashBytes(data)
         }
         assertTrue(ok)
         assertTrue(File(base, "photo.jpg").exists())
@@ -62,7 +62,7 @@ class ReceiveDestTest {
         // A nested path creates its parent folders.
         val ok2 = dest.streamFile("Album/photo.jpg", expected) { output ->
             output.write(data)
-            sha256Bytes(data)
+            xxhashBytes(data)
         }
         assertTrue(ok2)
         assertEquals("hello", File(base, "Album/photo.jpg").readText())
@@ -74,7 +74,7 @@ class ReceiveDestTest {
         val data = "hello".toByteArray()
         val ok = dest.streamFile("photo.jpg", "wrong-hash") { output ->
             output.write(data)
-            sha256Bytes(data)
+            xxhashBytes(data)
         }
         assertFalse(ok)
         assertFalse(File(base, "photo.jpg").exists())
@@ -89,13 +89,13 @@ class ReceiveDestTest {
         val base = tempDir()
         val dest = FileDest(base)
         val data = "hello".toByteArray()
-        val expected = sha256Bytes(data)
+        val expected = xxhashBytes(data)
         File(base, "photo.jpg.part").writeBytes(data)
         var writeCalled = false
         val ok = dest.streamFile("photo.jpg", expected) { output ->
             writeCalled = true
             output.write(data)
-            sha256Bytes(data)
+            xxhashBytes(data)
         }
         assertTrue(ok)
         assertFalse(writeCalled)
@@ -110,11 +110,11 @@ class ReceiveDestTest {
         val base = tempDir()
         val dest = FileDest(base)
         val data = "hello".toByteArray()
-        val expected = sha256Bytes(data)
+        val expected = xxhashBytes(data)
         File(base, "photo.jpg.part").writeBytes("wrong".toByteArray())
         val ok = dest.streamFile("photo.jpg", expected) { output ->
             output.write(data)
-            sha256Bytes(data)
+            xxhashBytes(data)
         }
         assertTrue(ok)
         assertEquals("hello", File(base, "photo.jpg").readText())
@@ -130,12 +130,12 @@ class ReceiveDestTest {
         assertEquals(base.absolutePath, flat.displayPath)
     }
 
-    @Test fun fileDestHashMatchesSha256File() {
+    @Test fun fileDestHashMatchesXxhashFile() {
         val base = tempDir()
         val dest = FileDest(base)
         val file = File(base, "a.txt")
         file.writeText("bridge")
-        assertEquals(sha256File(file), dest.hash("a.txt"))
+        assertEquals(xxhashFile(file), dest.hash("a.txt"))
         assertEquals(file.length(), dest.length("a.txt"))
         assertTrue(dest.exists("a.txt"))
         assertFalse(dest.exists("missing.txt"))

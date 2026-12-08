@@ -1,5 +1,6 @@
 package com.aqua.bridge.ui
 
+import net.jpountz.xxhash.XXHashFactory
 import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
@@ -103,6 +104,7 @@ import com.aqua.bridge.transfer.saveNo5GHz
 import com.aqua.bridge.transfer.savedSupports5GHz
 import com.aqua.bridge.transfer.supports5GHzP2p
 import com.aqua.bridge.transfer.TransferStats
+import com.aqua.bridge.transfer.IO_BUFFER_SIZE
 import com.aqua.bridge.transfer.TransferDescriptor
 import com.aqua.bridge.transfer.bluetoothPermissions
 import com.aqua.bridge.transfer.localIpv4Addresses
@@ -111,7 +113,6 @@ import com.aqua.bridge.transfer.TransferServer
 import com.aqua.bridge.transfer.TransferService
 import com.aqua.bridge.transfer.WifiDirectManager
 import com.aqua.bridge.transfer.senderDeviceName
-import com.aqua.bridge.transfer.sha256Stream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1400,22 +1401,22 @@ fun SendScreen(
                     if (prepareCancelled.get()) throw CancellationException("Verify cancelled")
                     preparingStatus = "Checking files… ${i + 1} of ${selected.size}"
                     val hash = try {
-                        val digest = java.security.MessageDigest.getInstance("SHA-256")
+                        val hash64 = XXHashFactory.fastestInstance().newStreamingHash64(0)
                         openSelectedFile(item).use { input ->
-                            val buf = ByteArray(8192)
+                            val buf = ByteArray(IO_BUFFER_SIZE)
                             var n: Int
                             while (input.read(buf).also { n = it } != -1) {
                                 if (prepareCancelled.get()) throw CancellationException("Verify cancelled")
-                                digest.update(buf, 0, n)
+                                hash64.update(buf, 0, n)
                             }
                         }
-                        digest.digest().joinToString("") { "%02x".format(it) }
+                        "%016x".format(hash64.value)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         ""
                     }
-                    item.copy(sha256 = hash)
+                    item.copy(xxhash = hash)
                 }
                 withContext(Dispatchers.Main) { onSelectedChange(hashed) }
                 totalBytes = total

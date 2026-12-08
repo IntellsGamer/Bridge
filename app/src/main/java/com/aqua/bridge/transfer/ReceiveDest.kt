@@ -1,11 +1,11 @@
 package com.aqua.bridge.transfer
 
+import net.jpountz.xxhash.XXHashFactory
 import android.content.Context
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
-import java.security.MessageDigest
 
 /**
  * 2.2.15: where a received file actually lands. Two kinds, one
@@ -56,16 +56,16 @@ sealed interface ReceiveDest {
     /** Stream a file straight into the destination, writing bytes
      * as they arrive instead of downloading to a temp file first
      * and copying it over — one write, not two. [write] receives
-     * an OutputStream and returns the SHA-256 of the bytes it
+     * an OutputStream and returns the xxHash64 of the bytes it
      * wrote. The bytes first land in a ".part" file; when [write]
-     * returns and the hash matches [expectedSha256] (or it is
+     * returns and the hash matches [expectedXxhash] (or it is
      * blank), the part file is renamed to [relativePath] and true
      * is returned. When the hash does not match, the part file is
      * deleted and false is returned. When [write] throws, the part
      * file is deleted and the exception propagates. */
     fun streamFile(
         relativePath: String,
-        expectedSha256: String,
+        expectedXxhash: String,
         write: (java.io.OutputStream) -> String
     ): Boolean
     /** A URI that can open the file (view intent, thumbnail). */
@@ -111,7 +111,7 @@ class FileDest(val base: File) : ReceiveDest {
         }
     }
     override fun hash(relativePath: String): String? = try {
-        sha256File(File(base, relativePath))
+        xxhashFile(File(base, relativePath))
     } catch (_: Exception) {
         null
     }
@@ -124,7 +124,7 @@ class FileDest(val base: File) : ReceiveDest {
 
     override fun streamFile(
         relativePath: String,
-        expectedSha256: String,
+        expectedXxhash: String,
         write: (java.io.OutputStream) -> String
     ): Boolean {
         val part = File(base, "$relativePath.part")
@@ -139,9 +139,9 @@ class FileDest(val base: File) : ReceiveDest {
         // lose a file the sender may no longer be around to
         // re-send.
         if (part.exists()) {
-            if (expectedSha256.isNotEmpty()) {
-                val partHash = try { sha256File(part) } catch (_: Exception) { "" }
-                if (partHash == expectedSha256) {
+            if (expectedXxhash.isNotEmpty()) {
+                val partHash = try { xxhashFile(part) } catch (_: Exception) { "" }
+                if (partHash == expectedXxhash) {
                     if (part.renameTo(out)) return true
                     return false
                 }
@@ -152,7 +152,7 @@ class FileDest(val base: File) : ReceiveDest {
         }
         return try {
             val actual = part.outputStream().use { write(it) }
-            if (expectedSha256.isNotEmpty() && actual != expectedSha256) {
+            if (expectedXxhash.isNotEmpty() && actual != expectedXxhash) {
                 part.delete()
                 false
             } else {
@@ -298,13 +298,13 @@ class TreeDest(
     override fun hash(relativePath: String): String? {
         val file = findFile(relativePath) ?: return null
         return try {
-            val digest = MessageDigest.getInstance("SHA-256")
+            val hash = XXHashFactory.fastestInstance().newStreamingHash64(0)
             context.contentResolver.openInputStream(file.uri)?.use { input ->
-                val buf = ByteArray(8192)
+                val buf = ByteArray(IO_BUFFER_SIZE)
                 var n: Int
-                while (input.read(buf).also { n = it } != -1) digest.update(buf, 0, n)
+                while (input.read(buf).also { n = it } != -1) hash.update(buf, 0, n)
             } ?: return null
-            digest.digest().joinToString("") { "%02x".format(it) }
+            "%016x".format(hash.value)
         } catch (_: Exception) {
             null
         }
@@ -330,7 +330,7 @@ class TreeDest(
 
     override fun streamFile(
         relativePath: String,
-        expectedSha256: String,
+        expectedXxhash: String,
         write: (java.io.OutputStream) -> String
     ): Boolean {
         val parent = parentDir(relativePath, create = true) ?: return false
@@ -346,9 +346,9 @@ class TreeDest(
         // re-send.
         val existingPart = parent.findFile(partName)
         if (existingPart != null) {
-            if (expectedSha256.isNotEmpty()) {
+            if (expectedXxhash.isNotEmpty()) {
                 val partHash = hash("$relativePath.part") ?: ""
-                if (partHash == expectedSha256) {
+                if (partHash == expectedXxhash) {
                     parent.findFile(name)?.delete()
                     if (existingPart.renameTo(name)) return true
                     return false
@@ -369,7 +369,7 @@ class TreeDest(
         return try {
             val actual = context.contentResolver.openOutputStream(doc.uri)?.use { write(it) }
                 ?: return false
-            if (expectedSha256.isNotEmpty() && actual != expectedSha256) {
+            if (expectedXxhash.isNotEmpty() && actual != expectedXxhash) {
                 doc.delete()
                 false
             } else {

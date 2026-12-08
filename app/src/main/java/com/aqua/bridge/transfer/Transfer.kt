@@ -1,5 +1,6 @@
 package com.aqua.bridge.transfer
 
+import net.jpountz.xxhash.XXHashFactory
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Network
@@ -23,7 +24,6 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Collections
@@ -113,36 +113,51 @@ fun ackedPrefixCount(acked: Set<Int>): Int {
 // ---- Manifest: one entry per file, sent as-is, no zip ----
 
 @Serializable
-data class ManifestEntry(val path: String, val size: Long, val sha256: String)
+data class ManifestEntry(val path: String, val size: Long, val xxhash: String)
 
 // 1.0.9: acked lists the files the receiver already confirmed it
 // has, hash-verified, so a reconnect resumes instead of restarting.
 @Serializable
 data class PackageManifest(val files: List<ManifestEntry>, val acked: List<Int> = emptyList())
 
-fun sha256File(file: File): String {
-    val digest = MessageDigest.getInstance("SHA-256")
+// 2.2.65: the copy buffer for streaming a file, and the socket
+// buffer hint. Was 8 KB; at that size every 8 KB is a separate
+// read, write and hash update, and a small file never gets past
+// TCP slow start before it is over. 256 KB cuts the per-chunk
+// overhead and lets TCP ramp up properly.
+const val IO_BUFFER_SIZE = 256 * 1024
+
+// 2.2.65: xxHash64, not SHA-256. The hash only guards against
+// corruption on a trusted local link, it is not a signature, and
+// SHA-256 in software on a low-end chip is the bottleneck that
+// throttles the download — the hash runs on the same thread as
+// the read, so the network waits for it. xxHash64 is roughly
+// 10x faster and the transfer stops being CPU-bound. The value
+// is the 64-bit hash as 16 lowercase hex chars.
+private val xxHashFactory = XXHashFactory.fastestInstance()
+
+fun xxhashFile(file: File): String {
+    val hash = xxHashFactory.newStreamingHash64(0)
     FileInputStream(file).use { input ->
-        val buf = ByteArray(8192)
+        val buf = ByteArray(IO_BUFFER_SIZE)
         var n: Int
-        while (input.read(buf).also { n = it } != -1) digest.update(buf, 0, n)
+        while (input.read(buf).also { n = it } != -1) hash.update(buf, 0, n)
     }
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    return "%016x".format(hash.value)
 }
 
-fun sha256Bytes(bytes: ByteArray): String =
-    MessageDigest.getInstance("SHA-256").digest(bytes)
-        .joinToString("") { "%02x".format(it) }
+fun xxhashBytes(bytes: ByteArray): String =
+    "%016x".format(xxHashFactory.hash64().hash(bytes, 0, bytes.size, 0))
 
-fun sha256Stream(input: java.io.InputStream, output: java.io.OutputStream): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    val buf = ByteArray(8192)
+fun xxhashStream(input: java.io.InputStream, output: java.io.OutputStream): String {
+    val hash = xxHashFactory.newStreamingHash64(0)
+    val buf = ByteArray(IO_BUFFER_SIZE)
     var n: Int
     while (input.read(buf).also { n = it } != -1) {
-        digest.update(buf, 0, n)
+        hash.update(buf, 0, n)
         output.write(buf, 0, n)
     }
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    return "%016x".format(hash.value)
 }
 
 data class ImportResult(
@@ -240,7 +255,7 @@ fun uniqueDestination(dest: File, relativePath: String): File {
 // 1.0.3: files are sent as-is over the tunnel, not archived first.
 // The old zip design meant archive, transfer, unarchive, a second
 // copy on disk, and a black freeze while the zip was built. Now the
-// sender serves a manifest (name, size, SHA-256 per file) and then
+// sender serves a manifest (name, size, xxHash64 per file) and then
 // each file on demand, straight from where it lives. The receiver
 // downloads file by file to its final folder, checks each hash as
 // it lands, and a bad file is just re-downloaded, not a whole zip.
@@ -424,6 +439,17 @@ class TransferServer(
     }
 
     private fun handleClient(client: Socket) {
+        // 2.2.65: tune the socket for throughput. Nagle's delayed
+        // ack stalls small writes, and the default kernel buffers
+        // are small for a fast local link — a bigger buffer lets
+        // TCP keep more data in flight instead of stalling between
+        // round trips. Best effort: a socket that refuses a size
+        // just keeps its default.
+        try {
+            client.tcpNoDelay = true
+            client.sendBufferSize = IO_BUFFER_SIZE
+            client.receiveBufferSize = IO_BUFFER_SIZE
+        } catch (_: Exception) { }
         // 2.2.54: which file index this connection is serving, if
         // any — so the catch below can drop it from the per-file
         // progress when the stream breaks.
@@ -459,7 +485,7 @@ class TransferServer(
                 "/manifest" -> {
                     val manifest = PackageManifest(
                         files.map {
-                            ManifestEntry(it.relativePath, it.size, it.sha256 ?: "")
+                            ManifestEntry(it.relativePath, it.size, it.xxhash ?: "")
                         },
                         synchronized(ackedIndices) { ackedIndices.sorted() }
                     )
@@ -544,7 +570,7 @@ class TransferServer(
                     completedBytesByIndex.remove(index)
                     _sentBytes.value = totalSentBytes()
                     _sentByIndexFlow.value = sentByIndex.toMap()
-                    val buf = ByteArray(8192)
+                    val buf = ByteArray(IO_BUFFER_SIZE)
                     openFile(item).use { fileIn ->
                         var n: Int
                         while (fileIn.read(buf).also { n = it } != -1) {
@@ -798,7 +824,7 @@ object TransferClient {
     }
 
     /** Download one file, streaming it straight into [output] and
-     * returning its SHA-256. The hash is computed from the bytes
+     * returning its xxHash64. The hash is computed from the bytes
      * as they arrive, so no re-read is needed to verify it. This
      * is how the receiver writes directly to its destination
      * (including an SD card tree) instead of downloading to a
@@ -830,19 +856,19 @@ object TransferClient {
             if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
             val total = connection.contentLengthLong.takeIf { it > 0 } ?: 0L
             var downloaded = 0L
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buf = ByteArray(8192)
+            val hash = xxHashFactory.newStreamingHash64(0)
+            val buf = ByteArray(IO_BUFFER_SIZE)
             connection.inputStream.use { input ->
                 var n: Int
                 while (input.read(buf).also { n = it } != -1) {
-                    digest.update(buf, 0, n)
+                    hash.update(buf, 0, n)
                     output.write(buf, 0, n)
                     downloaded += n
                     onProgress(downloaded, total)
                 }
             }
             onProgress(downloaded, total)
-            return digest.digest().joinToString("") { "%02x".format(it) }
+            return "%016x".format(hash.value)
         } catch (e: java.net.SocketTimeoutException) {
             throw DownloadException(
                 "Could not reach the sender at ${descriptor.host}. " +

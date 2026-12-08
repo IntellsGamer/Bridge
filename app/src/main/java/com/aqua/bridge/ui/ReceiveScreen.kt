@@ -946,10 +946,10 @@ fun ReceiveScreen(
                     // hash) is already on disk, it is the same file:
                     // mark it done and ack it, do not download it
                     // again and do not save a "(1)" copy.
-                    if (entry.sha256.isNotEmpty()) {
+                    if (entry.xxhash.isNotEmpty()) {
                         if (dest.exists(entry.path) && dest.length(entry.path) == entry.size) {
                             val existingHash = dest.hash(entry.path) ?: ""
-                            if (existingHash == entry.sha256) {
+                            if (existingHash == entry.xxhash) {
                                 TransferClient.ack(workingDesc, index, network = downloadNet())
                                 return FileOutcome.Done(entry.path, entry.size)
                             }
@@ -978,7 +978,7 @@ fun ReceiveScreen(
                             // destination. The bytes land in a ".part"
                             // file and are renamed to the final name
                             // only when the hash checks out.
-                            val ok = dest.streamFile(savedPath, entry.sha256) { output ->
+                            val ok = dest.streamFile(savedPath, entry.xxhash) { output ->
                                 TransferClient.downloadFileToStream(workingDesc, index, output, network = downloadNet()) { downloaded, total ->
                                     inFlight[index] = downloaded
                                     val overall = totalDownloaded.get() + inFlight.values.sum()
