@@ -515,7 +515,18 @@ class TransferServer(
                 Thread({ handleClient(client) }, "bridge-transfer-client").also {
                     it.isDaemon = true; it.start()
                 }
-                if (ackedIndices.size >= files.size && files.isNotEmpty()) break
+                // 2.3.7: do NOT break out of the accept loop when
+                // all files are acked. That used to close the
+                // door on /done: the receiver sends /done after
+                // the last ack, and a keep-alive ping arriving
+                // in between made the loop exit, so /done arrived
+                // at a server no longer accepting and hung until
+                // it timed out. The sender never learned the
+                // receiver finished, and "Send more files" warned
+                // forever. The loop now runs until stop() is
+                // called — /done stops it 500ms after answering,
+                // and the 30s fallback stops it if /done never
+                // comes.
             }
         }, "bridge-transfer-server").also { it.isDaemon = true; it.start() }
     }
