@@ -120,14 +120,14 @@ data class ManifestEntry(val path: String, val size: Long, val xxhash: String)
 @Serializable
 data class PackageManifest(val files: List<ManifestEntry>, val acked: List<Int> = emptyList())
 
-// 2.2.65: the copy buffer for streaming a file, and the socket
+// 2.3.0: the copy buffer for streaming a file, and the socket
 // buffer hint. Was 8 KB; at that size every 8 KB is a separate
 // read, write and hash update, and a small file never gets past
 // TCP slow start before it is over. 256 KB cuts the per-chunk
 // overhead and lets TCP ramp up properly.
 const val IO_BUFFER_SIZE = 256 * 1024
 
-// 2.2.65: xxHash64, not SHA-256. The hash only guards against
+// 2.3.0: xxHash64, not SHA-256. The hash only guards against
 // corruption on a trusted local link, it is not a signature, and
 // SHA-256 in software on a low-end chip is the bottleneck that
 // throttles the download — the hash runs on the same thread as
@@ -439,7 +439,7 @@ class TransferServer(
     }
 
     private fun handleClient(client: Socket) {
-        // 2.2.65: tune the socket for throughput. Nagle's delayed
+        // 2.3.0: tune the socket for throughput. Nagle's delayed
         // ack stalls small writes, and the default kernel buffers
         // are small for a fast local link — a bigger buffer lets
         // TCP keep more data in flight instead of stalling between
