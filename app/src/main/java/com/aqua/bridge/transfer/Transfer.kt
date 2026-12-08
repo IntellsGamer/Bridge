@@ -126,7 +126,22 @@ data class PackageManifest(val files: List<ManifestEntry>, val acked: List<Int> 
 // read, write and hash update, and a small file never gets past
 // TCP slow start before it is over. 256 KB cuts the per-chunk
 // overhead and lets TCP ramp up properly.
+// 2.3.3: this is ONLY for the network. File hashing uses
+// HASH_BUFFER_SIZE below. On a low-end phone the 256 KB buffer
+// made the pre-send file check slower, not faster: every hash
+// update pins the whole array for JNI, which stalls the GC,
+// and the big allocation itself pressures a small heap. The
+// G20 checked files 2-3x slower than SHA-256's 8 KB buffer
+// even though xxHash is the faster algorithm — the buffer,
+// not the hash, was the cost.
 const val IO_BUFFER_SIZE = 256 * 1024
+
+// 2.3.3: buffer for file hashing only (pre-send check, the
+// receive-destination hash, xxhashFile). 32 KB is small enough
+// to keep the JNI pin and the allocation cheap on a low-end
+// phone, and large enough that the read syscalls don't dominate.
+// The network streaming above keeps its 256 KB.
+const val HASH_BUFFER_SIZE = 32 * 1024
 
 // 2.3.1: xxHash64, not SHA-256. The hash only guards against
 // corruption on a trusted local link, it is not a signature, and
@@ -156,7 +171,7 @@ val xxHashFactory: XXHashFactory by lazy {
 fun xxhashFile(file: File): String {
     val hash = xxHashFactory.newStreamingHash64(0)
     FileInputStream(file).use { input ->
-        val buf = ByteArray(IO_BUFFER_SIZE)
+        val buf = ByteArray(HASH_BUFFER_SIZE)
         var n: Int
         while (input.read(buf).also { n = it } != -1) hash.update(buf, 0, n)
     }
@@ -168,7 +183,7 @@ fun xxhashBytes(bytes: ByteArray): String =
 
 fun xxhashStream(input: java.io.InputStream, output: java.io.OutputStream): String {
     val hash = xxHashFactory.newStreamingHash64(0)
-    val buf = ByteArray(IO_BUFFER_SIZE)
+    val buf = ByteArray(HASH_BUFFER_SIZE)
     var n: Int
     while (input.read(buf).also { n = it } != -1) {
         hash.update(buf, 0, n)

@@ -105,7 +105,7 @@ import com.aqua.bridge.transfer.saveNo5GHz
 import com.aqua.bridge.transfer.savedSupports5GHz
 import com.aqua.bridge.transfer.supports5GHzP2p
 import com.aqua.bridge.transfer.TransferStats
-import com.aqua.bridge.transfer.IO_BUFFER_SIZE
+import com.aqua.bridge.transfer.HASH_BUFFER_SIZE
 import com.aqua.bridge.transfer.TransferDescriptor
 import com.aqua.bridge.transfer.bluetoothPermissions
 import com.aqua.bridge.transfer.localIpv4Addresses
@@ -1404,7 +1404,7 @@ fun SendScreen(
                     val hash = try {
                         val hash64 = xxHashFactory.newStreamingHash64(0)
                         openSelectedFile(item).use { input ->
-                            val buf = ByteArray(IO_BUFFER_SIZE)
+                            val buf = ByteArray(HASH_BUFFER_SIZE)
                             var n: Int
                             while (input.read(buf).also { n = it } != -1) {
                                 if (prepareCancelled.get()) throw CancellationException("Verify cancelled")
