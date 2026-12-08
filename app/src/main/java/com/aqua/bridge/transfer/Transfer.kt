@@ -591,9 +591,20 @@ class TransferServer(
                         // If it never sends /done (an old
                         // receiver), stop after 30s so the server
                         // does not stay up forever.
+                        // 2.3.6: when that fallback fires, also mark
+                        // the receiver done. All files are acked and
+                        // we waited 30s, so the receiver has either
+                        // finished or is gone, and starting a new
+                        // share is safe. Without this, a single lost
+                        // /done left "Send more files" warning
+                        // forever about a receiver that already
+                        // finished.
                         Thread {
                             Thread.sleep(30_000)
-                            if (!_receiverDone.value) stop()
+                            if (!_receiverDone.value) {
+                                _receiverDone.value = true
+                                stop()
+                            }
                         }.apply { isDaemon = true }.start()
                     }
                     writeResponse(client, 200, "OK", ByteArray(0))
@@ -884,12 +895,15 @@ object TransferClient {
      * keeps the connection open, so "Send more files" cannot kill
      * a receiver still finalising the last file at 100%.
      * Best-effort; a failure just means the sender falls back to
-     * its 30s timeout. Never throws. */
-    fun done(descriptor: TransferDescriptor, network: Network? = null) {
-        try {
+     * its 30s timeout.
+     * 2.3.6: returns true only on HTTP 200, so the caller can
+     * retry. A single lost /done used to leave the sender
+     * warning forever. Never throws. */
+    fun done(descriptor: TransferDescriptor, network: Network? = null): Boolean {
+        return try {
             val connection = get(descriptor, "/done?token=${descriptor.token}", network = network)
-            try { connection.responseCode } catch (_: Exception) { } finally { connection.disconnect() }
-        } catch (_: Exception) { }
+            try { connection.responseCode == 200 } catch (_: Exception) { false } finally { connection.disconnect() }
+        } catch (_: Exception) { false }
     }
 
     /** 2.2.0: keep-alive (Quick Share). A tiny GET the receiver

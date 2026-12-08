@@ -1152,13 +1152,17 @@ fun ReceiveScreen(
                     val doneNet = downloadNet()
                     scope.launch(Dispatchers.IO) {
                         try {
-                            delay(1000)
-                            // 2.2.60: tell the sender the receiver is fully
-                            // done — every file verified AND finalised.
-                            // Until the sender hears this it keeps the
-                            // connection open, so it cannot kill a receiver
-                            // still finalising the last file at 100%.
-                            TransferClient.done(doneDesc, network = doneNet)
+                            // 2.3.6: /done is the only signal the sender
+                            // gets, and it used to go out once, best
+                            // effort. A single lost request left the
+                            // sender warning forever that the receiver
+                            // had not finished, even though every file
+                            // had landed. Retry up to 3 times so one
+                            // dropped request does not strand it.
+                            for (attempt in 0 until 3) {
+                                if (attempt > 0) delay(1000) else delay(500)
+                                if (TransferClient.done(doneDesc, network = doneNet)) break
+                            }
                         } finally {
                             withContext(NonCancellable) {
                                 withContext(Dispatchers.Main) {
