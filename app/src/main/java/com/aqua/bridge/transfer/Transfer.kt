@@ -293,6 +293,15 @@ class TransferServer(
     private val _sentByIndexFlow = MutableStateFlow<Map<Int, Long>>(emptyMap())
     val sentByIndexFlow: StateFlow<Map<Int, Long>> = _sentByIndexFlow.asStateFlow()
     private val sentByIndex = mutableMapOf<Int, Long>()
+    // 2.2.64: bytes of files whose stream already closed, kept
+    // apart from sentByIndex (which only holds files still in
+    // flight, for the per-file cards). The overall sent count is
+    // completed + in-flight. Before this, a finished file was
+    // dropped from the map, so the overall bar only counted the
+    // file still streaming and fell back to 0% on the last file.
+    private val completedBytesByIndex = mutableMapOf<Int, Long>()
+    private fun totalSentBytes(): Long =
+        completedBytesByIndex.values.sum() + sentByIndex.values.sum()
     // 2.2.54: the file streams currently in flight. Was a single
     // socket; parallel downloads run up to 3 at once, so it is a
     // set now. The stall watchdog closes every client in it when
@@ -513,10 +522,15 @@ class TransferServer(
                     client.getOutputStream().write(header.toByteArray(Charsets.UTF_8))
                     // 1.0.9: a resumed file is sent again from scratch,
                     // so this file's sent count resets first, or the
-                    // overall bar would count its bytes twice.
+                    // overall bar would count its bytes twice. A
+                    // re-send also drops its completed bytes, so the
+                    // new stream replaces the old attempt, not adds
+                    // to it.
                     _currentIndex.value = index
                     _currentSent.value = 0L
                     sentByIndex[index] = 0L
+                    completedBytesByIndex.remove(index)
+                    _sentBytes.value = totalSentBytes()
                     _sentByIndexFlow.value = sentByIndex.toMap()
                     val buf = ByteArray(8192)
                     openFile(item).use { fileIn ->
@@ -528,14 +542,18 @@ class TransferServer(
                             val soFar = (sentByIndex[index] ?: 0L) + n
                             sentByIndex[index] = soFar
                             _currentSent.value = soFar
-                            _sentBytes.value = sentByIndex.values.sum()
+                            _sentBytes.value = totalSentBytes()
                             _sentByIndexFlow.value = sentByIndex.toMap()
                         }
                     }
                     client.getOutputStream().flush()
                     // Completion is ack-based now: the receiver confirms
-                    // each file after its hash check, via /ack.
+                    // each file after its hash check, via /ack. The
+                    // file leaves the in-flight map (its card goes
+                    // away) but its bytes stay in the overall count.
+                    completedBytesByIndex[index] = sentByIndex[index] ?: 0L
                     sentByIndex.remove(index)
+                    _sentBytes.value = totalSentBytes()
                     _sentByIndexFlow.value = sentByIndex.toMap()
                 }
                 // 2.2.0: keep-alive (Quick Share). The receiver pings
@@ -559,7 +577,11 @@ class TransferServer(
             // other streams keep going. Only when the last active
             // stream is gone does the transfer count as dropped.
             activeFileClients.remove(client)
+            // A dropped stream's partial bytes do not count: the
+            // file is re-sent from scratch, so they are dropped
+            // here and never reach the completed count.
             servingIndex?.let { sentByIndex.remove(it) }
+            _sentBytes.value = totalSentBytes()
             _sentByIndexFlow.value = sentByIndex.toMap()
             if (activeFileClients.isEmpty()) {
                 downloading = false

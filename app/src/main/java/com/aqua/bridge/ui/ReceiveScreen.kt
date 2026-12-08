@@ -104,6 +104,7 @@ import com.google.mlkit.vision.common.InputImage
 import androidx.camera.core.ImageProxy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -1097,20 +1098,44 @@ fun ReceiveScreen(
                 // 2.2.0: safe-disconnect drain (Quick Share). The files
                 // are all here; give the sender one final complete ack
                 // set and a second to process it before the receiver
-                // closes and shows DONE, so a lost last ack does not
-                // leave the sender thinking the transfer is unfinished.
+                // closes, so a lost last ack does not leave the
+                // sender thinking the transfer is unfinished.
+                // 2.2.64: the drain and /done run in the background
+                // now. Each ack is a network call and there is one
+                // per file, so doing them first kept the receiver on
+                // the transfer screen at 100% while the sender was
+                // slow to answer, even though every file had landed.
+                // DONE shows right away below; the network is
+                // released only after /done goes out, so it is not
+                // lost.
                 keepAliveJob.cancel()
-                if (!disconnectedMidway && !downloadCancelled.get()) {
-                    for (i in completedIndices.toList()) {
-                        TransferClient.ack(workingDesc, i, network = downloadNet())
+                val allDone = !disconnectedMidway && !downloadCancelled.get()
+                if (allDone) {
+                    val doneIndices = completedIndices.toList()
+                    val doneDesc = workingDesc
+                    val doneNet = downloadNet()
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            for (i in doneIndices) {
+                                TransferClient.ack(doneDesc, i, network = doneNet)
+                            }
+                            delay(1000)
+                            // 2.2.60: tell the sender the receiver is fully
+                            // done — every file verified AND finalised.
+                            // Until the sender hears this it keeps the
+                            // connection open, so it cannot kill a receiver
+                            // still finalising the last file at 100%.
+                            TransferClient.done(doneDesc, network = doneNet)
+                        } finally {
+                            withContext(NonCancellable) {
+                                withContext(Dispatchers.Main) {
+                                    joiner.release()
+                                    p2pClient.release()
+                                    TransferService.stop(context)
+                                }
+                            }
+                        }
                     }
-                    delay(1000)
-                    // 2.2.60: tell the sender the receiver is fully
-                    // done — every file verified AND finalised.
-                    // Until the sender hears this it keeps the
-                    // connection open, so it cannot kill a receiver
-                    // still finalising the last file at 100%.
-                    TransferClient.done(workingDesc, network = downloadNet())
                 }
                 withContext(Dispatchers.Main) {
                     reconnecting = false
@@ -1173,9 +1198,12 @@ fun ReceiveScreen(
                         }
                         phase = ReceivePhase.DONE
                         speedText = ""
-                        joiner.release()
-                        p2pClient.release()
-                        TransferService.stop(context)
+                        // 2.2.64: the network is released by the
+                        // background /done coroutine above, after
+                        // /done goes out — not here, or /done would
+                        // be lost. This branch only runs when the
+                        // transfer completed, so that coroutine is
+                        // always the one that releases.
                     }
                 }
             } catch (e: Exception) {
