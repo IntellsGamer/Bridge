@@ -160,6 +160,27 @@ const val HASH_BUFFER_SIZE = 32 * 1024
 // the factory loads its implementations by string name, and
 // without the keep rules R8 renames them and the first hash
 // crashes the app, which is what 2.3.0 did.
+// 2.3.4: which xxHash implementation is actually running, for
+// Settings. Native means the .so loaded. Java means the native
+// load failed and we fell back, which is slower than the chip's
+// hardware SHA-256 and explains a slow file check. Shown in
+// Settings so it is visible on the device instead of buried
+// in a log. Native is probed first so the answer matches what
+// the lazy factory above would pick.
+fun xxHashImplementation(): String {
+    return try {
+        XXHashFactory.nativeInstance()
+        "Native"
+    } catch (_: Throwable) {
+        try {
+            val java = XXHashFactory.fastestJavaInstance()
+            if (java.javaClass.simpleName.contains("Unsafe")) "Java (Unsafe)" else "Java (Safe)"
+        } catch (_: Throwable) {
+            "Java (Safe)"
+        }
+    }
+}
+
 val xxHashFactory: XXHashFactory by lazy {
     try {
         XXHashFactory.nativeInstance()
