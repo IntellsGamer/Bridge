@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import com.aqua.bridge.transfer.DirectMode
 import com.aqua.bridge.transfer.ReceiveLocation
 import com.aqua.bridge.transfer.TransferStats
+import com.aqua.bridge.transfer.savedSupports5GHz
+import com.aqua.bridge.transfer.unlock5GHz
 
 /** The app version, from the package manager. BuildConfig is
  * not generated for this app, so the version comes from the
@@ -114,6 +116,11 @@ fun SettingsScreen(
     var mode by remember { mutableStateOf(loadDefaultTransferMode(context)) }
     var theme by remember { mutableStateOf(loadThemeMode(context)) }
     var showClearDialog by remember { mutableStateOf(false) }
+    // 2.2.63: whether 5 GHz is currently locked out (a 5 GHz
+    // group failed or came up on 2.4 GHz, so the option is greyed
+    // out). The section below only shows while it is locked, with
+    // a button to try it again.
+    var fiveGHzLocked by remember { mutableStateOf(!savedSupports5GHz(context)) }
     // 2.2.20: the page paints the theme background itself and
     // respects the system bars. It used to be a bare Column with
     // no background and no insets, so with edge-to-edge on the
@@ -239,6 +246,41 @@ fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(16.dp))
+        // 2.2.63: 5 GHz unlock. Only shows while 5 GHz is locked
+        // out — a 5 GHz group failed or came up on 2.4 GHz, so the
+        // option is greyed out on the Send page. Tap to clear the
+        // saved answer and offer 5 GHz again on the next share.
+        if (fiveGHzLocked) {
+            SettingsSection(title = "5 GHz", delayMs = 120) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "5 GHz is turned off",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "This phone could not start a 5 GHz group, so the option is hidden. Tap Unlock to try it again.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = {
+                        unlock5GHz(context)
+                        fiveGHzLocked = false
+                    }) {
+                        Text("Unlock", color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
         // The theme. System follows the phone; Light and Dark
         // force one. It takes effect after the app restarts.
         SettingsSection(title = "Appearance", delayMs = 160) {

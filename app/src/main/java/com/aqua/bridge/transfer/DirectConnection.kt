@@ -156,11 +156,18 @@ fun isWifiEnabled(context: Context): Boolean = try {
     false
 }
 
-private fun saveNo5GHz(context: Context, no5GHz: Boolean) {
+/** Save the "no 5 GHz" flag. Public so the Send screen can grey
+ * out 5 GHz when a 5 GHz group fails or comes up on 2.4 GHz,
+ * and Settings can clear it again. */
+fun saveNo5GHz(context: Context, no5GHz: Boolean) {
     context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE).edit()
         .putBoolean(PREF_NO_5GHZ, no5GHz)
         .apply()
 }
+
+/** Clear the saved "no 5 GHz" flag, so 5 GHz is offered again.
+ * For Settings, in case the detection was wrong. */
+fun unlock5GHz(context: Context) = saveNo5GHz(context, false)
 
 fun supports5GHzP2p(context: Context): Boolean {
     val wifiManager = try {

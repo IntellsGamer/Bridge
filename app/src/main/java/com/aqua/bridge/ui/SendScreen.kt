@@ -98,6 +98,7 @@ import com.aqua.bridge.transfer.LocalHotspotManager
 import com.aqua.bridge.transfer.QrCode
 import com.aqua.bridge.transfer.SpeedMeter
 import com.aqua.bridge.transfer.isWifiEnabled
+import com.aqua.bridge.transfer.saveNo5GHz
 import com.aqua.bridge.transfer.savedSupports5GHz
 import com.aqua.bridge.transfer.supports5GHzP2p
 import com.aqua.bridge.transfer.TransferStats
@@ -998,9 +999,47 @@ fun SendScreen(
             descriptor = srv.descriptorFor(info)
             usedMode = first
             usedSsid = info.ssid
-            if (first == DirectMode.P2P) usedFreqMHz = info.frequencyMHz
+            if (first == DirectMode.P2P) {
+                usedFreqMHz = info.frequencyMHz
+                // 5 GHz was asked for but the group came up on
+                // 2.4 GHz: this phone cannot hold a 5 GHz group,
+                // so remember it and grey the option out.
+                if (defaultBandMHz == 5180 && usedFreqMHz in 1 until 5000) {
+                    saveNo5GHz(context, true)
+                    supports5GHz = false
+                    defaultBandMHz = 2437
+                }
+            }
         } catch (e: Exception) {
             directError = e.message
+            // 2.2.63: if the first try was 5 GHz Wi-Fi Direct and
+            // it failed, retry Wi-Fi Direct on 2.4 GHz BEFORE the
+            // hotspot. The hotspot start right after a failed P2P
+            // group often fails too (the radio is still settling),
+            // so the old order fell straight through to same-Wi-Fi.
+            // 2.4 GHz Wi-Fi Direct is the natural retry, and if it
+            // works 5 GHz is remembered as failed and greyed out.
+            var recovered = false
+            if (first == DirectMode.P2P && defaultBandMHz == 5180) {
+                try {
+                    p2pManager.stopAndWait()
+                    val info = p2pManager.startGroup(2437)
+                    descriptor = srv.descriptorFor(info)
+                    usedMode = DirectMode.P2P
+                    usedSsid = info.ssid
+                    usedFreqMHz = info.frequencyMHz
+                    saveNo5GHz(context, true)
+                    supports5GHz = false
+                    defaultBandMHz = 2437
+                    saveDefaultBandMHz(context, 2437)
+                    directWarning = "5 GHz did not start, using 2.4 GHz instead."
+                    recovered = true
+                } catch (_: Exception) {
+                    // 2.4 GHz Wi-Fi Direct failed too, fall through
+                    // to the second transport below.
+                }
+            }
+            if (!recovered) {
             try {
                 val info = if (second == DirectMode.HOTSPOT) {
                     p2pManager.stopAndWait()
@@ -1033,6 +1072,7 @@ fun SendScreen(
                     directWarning = "Direct connection failed: ${e.message} / ${e2.message}. " +
                         "Using same Wi-Fi instead, which may not work if your router blocks phone to phone traffic."
                 }
+            }
             }
         }
         return if (usedMode == null) {
@@ -1122,21 +1162,57 @@ fun SendScreen(
         if ((mode != DirectMode.HOTSPOT && mode != DirectMode.SAME_WIFI) || isWindowsShare || switchingToP2p) return
         switchingToP2p = true
         scope.launch(Dispatchers.IO) {
-            try {
-                hotspotManager.stop()
-                val info = p2pManager.startGroup(defaultBandMHz)
-                val descriptor = srv.descriptorFor(info)
+            // 2.2.63: try the default band first, then 2.4 GHz if
+            // 5 GHz failed, before giving up and restoring the
+            // hotspot. A 5 GHz failure here used to go straight to
+            // the hotspot, which often failed too right after the
+            // failed group, leaving no connection at all.
+            var info: DirectNetworkInfo? = null
+            var p2pError: Exception? = null
+            for (bandMHz in listOf(defaultBandMHz, 2437).distinct()) {
+                try {
+                    hotspotManager.stop()
+                    info = p2pManager.startGroup(bandMHz)
+                    if (bandMHz == 5180 && info.frequencyMHz in 1 until 5000) {
+                        // 5 GHz asked for, group came up on 2.4 GHz.
+                        saveNo5GHz(context, true)
+                        withContext(Dispatchers.Main) {
+                            supports5GHz = false
+                            defaultBandMHz = 2437
+                        }
+                    }
+                    p2pError = null
+                    break
+                } catch (e: Exception) {
+                    p2pError = e
+                    if (bandMHz == 5180) {
+                        // 5 GHz failed: remember it and grey it out,
+                        // then try 2.4 GHz.
+                        saveNo5GHz(context, true)
+                        withContext(Dispatchers.Main) {
+                            supports5GHz = false
+                            defaultBandMHz = 2437
+                            saveDefaultBandMHz(context, 2437)
+                        }
+                        try { p2pManager.stopAndWait() } catch (_: Exception) { }
+                    }
+                }
+            }
+            val started = info
+            if (started != null) {
+                val descriptor = srv.descriptorFor(started)
                 withContext(Dispatchers.Main) {
                     srv.shownHost = descriptor.host
                     mode = DirectMode.P2P
-                    ssid = info.ssid
-                    p2pFreqMHz = info.frequencyMHz
+                    ssid = started.ssid
+                    p2pFreqMHz = started.frequencyMHz
                     directWarning = null
                     payload = descriptor.toQrPayload()
                     showQrAgain = true
                     switchingToP2p = false
                 }
-            } catch (e: Exception) {
+            } else {
+                val e = p2pError
                 // Wi-Fi Direct would not start: put the hotspot back
                 // so the receiver still has a QR to scan.
                 try {
@@ -1145,21 +1221,21 @@ fun SendScreen(
                     // wait until it is actually gone before the
                     // hotspot starts.
                     p2pManager.stopAndWait()
-                    val info = hotspotManager.start()
-                    val descriptor = srv.descriptorFor(info)
+                    val hotInfo = hotspotManager.start()
+                    val descriptor = srv.descriptorFor(hotInfo)
                     withContext(Dispatchers.Main) {
                         srv.shownHost = descriptor.host
                         mode = DirectMode.HOTSPOT
-                        ssid = info.ssid
+                        ssid = hotInfo.ssid
                         p2pFreqMHz = 0
-                        directWarning = "Wi-Fi Direct did not start: ${e.message}. Hotspot restored, scan again."
+                        directWarning = "Wi-Fi Direct did not start: ${e?.message}. Hotspot restored, scan again."
                         payload = descriptor.toQrPayload()
                         showQrAgain = true
                         switchingToP2p = false
                     }
                 } catch (_: Exception) {
                     withContext(Dispatchers.Main) {
-                        error = "Wi-Fi Direct did not start: ${e.message}."
+                        error = "Wi-Fi Direct did not start: ${e?.message}."
                         switchingToP2p = false
                     }
                 }
