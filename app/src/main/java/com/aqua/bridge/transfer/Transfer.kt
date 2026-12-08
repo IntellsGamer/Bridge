@@ -1,5 +1,7 @@
 package com.aqua.bridge.transfer
 
+import net.jpountz.xxhash.XXHashFactory
+
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Network
@@ -132,32 +134,47 @@ const val IO_BUFFER_SIZE = 256 * 1024
 // throttles the download — the hash runs on the same thread as
 // the read, so the network waits for it. xxHash64 is roughly
 // 10x faster and the transfer stops being CPU-bound. The value
-// is the 64-bit hash as 16 lowercase hex chars. Pure Kotlin
-// (XxHash64), no library: 2.3.0 used lz4-java and crashed on the
-// first hash, its native loader only ships macOS .dylib files,
-// no Android .so.
+// is the 64-bit hash as 16 lowercase hex chars.
+//
+// Native, not pure Kotlin: the native implementation is what
+// makes xxHash fast. The factory tries the native instance
+// first — its .so is packaged in jniLibs for arm64 and x86_64 —
+// and falls back to the pure-Java instance on devices with no
+// native library (32-bit ARM has none in this library). The R8
+// keep rules for the library are what make this work at all:
+// the factory loads its implementations by string name, and
+// without the keep rules R8 renames them and the first hash
+// crashes the app, which is what 2.3.0 did.
+val xxHashFactory: XXHashFactory by lazy {
+    try {
+        XXHashFactory.nativeInstance()
+    } catch (_: Throwable) {
+        XXHashFactory.fastestJavaInstance()
+    }
+}
+
 fun xxhashFile(file: File): String {
-    val hash = XxHash64.Streaming()
+    val hash = xxHashFactory.newStreamingHash64(0)
     FileInputStream(file).use { input ->
         val buf = ByteArray(IO_BUFFER_SIZE)
         var n: Int
         while (input.read(buf).also { n = it } != -1) hash.update(buf, 0, n)
     }
-    return hash.value.toXxHashHex()
+    return "%016x".format(hash.value)
 }
 
 fun xxhashBytes(bytes: ByteArray): String =
-    XxHash64.hash(bytes).toXxHashHex()
+    "%016x".format(xxHashFactory.hash64().hash(bytes, 0, bytes.size, 0))
 
 fun xxhashStream(input: java.io.InputStream, output: java.io.OutputStream): String {
-    val hash = XxHash64.Streaming()
+    val hash = xxHashFactory.newStreamingHash64(0)
     val buf = ByteArray(IO_BUFFER_SIZE)
     var n: Int
     while (input.read(buf).also { n = it } != -1) {
         hash.update(buf, 0, n)
         output.write(buf, 0, n)
     }
-    return hash.value.toXxHashHex()
+    return "%016x".format(hash.value)
 }
 
 data class ImportResult(
@@ -856,7 +873,7 @@ object TransferClient {
             if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
             val total = connection.contentLengthLong.takeIf { it > 0 } ?: 0L
             var downloaded = 0L
-            val hash = XxHash64.Streaming()
+            val hash = xxHashFactory.newStreamingHash64(0)
             val buf = ByteArray(IO_BUFFER_SIZE)
             connection.inputStream.use { input ->
                 var n: Int
@@ -868,7 +885,7 @@ object TransferClient {
                 }
             }
             onProgress(downloaded, total)
-            return hash.value.toXxHashHex()
+            return "%016x".format(hash.value)
         } catch (e: java.net.SocketTimeoutException) {
             throw DownloadException(
                 "Could not reach the sender at ${descriptor.host}. " +

@@ -1,5 +1,7 @@
 package com.aqua.bridge.ui
 
+import com.aqua.bridge.transfer.xxHashFactory
+
 import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
@@ -1400,7 +1402,7 @@ fun SendScreen(
                     if (prepareCancelled.get()) throw CancellationException("Verify cancelled")
                     preparingStatus = "Checking files… ${i + 1} of ${selected.size}"
                     val hash = try {
-                        val hash64 = XxHash64.Streaming()
+                        val hash64 = xxHashFactory.newStreamingHash64(0)
                         openSelectedFile(item).use { input ->
                             val buf = ByteArray(IO_BUFFER_SIZE)
                             var n: Int
@@ -1409,7 +1411,7 @@ fun SendScreen(
                                 hash64.update(buf, 0, n)
                             }
                         }
-                        hash64.value.toXxHashHex()
+                        "%016x".format(hash64.value)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

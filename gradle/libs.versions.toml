@@ -19,6 +19,7 @@ kotlinxSerialization = "1.6.3"
 coil = "2.7.0"
 junit = "4.13.2"
 coroutinesTest = "1.8.1"
+lz4 = "1.8.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -56,6 +57,7 @@ coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coi
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutinesTest" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version = "1.0.1" }
+lz4-java = { group = "org.lz4", name = "lz4-java", version.ref = "lz4" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

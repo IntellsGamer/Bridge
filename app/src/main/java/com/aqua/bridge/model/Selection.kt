@@ -1,5 +1,7 @@
 package com.aqua.bridge.model
 
+import com.aqua.bridge.transfer.xxhashBytes
+
 
 /**
  * One picked file, from a direct path (full file access) or a SAF Uri.
@@ -110,7 +112,7 @@ fun truncatePath(text: String, maxLength: Int = 42): String {
 }
 
 fun xxhash(bytes: ByteArray): String =
-    XxHash64.hash(bytes).toXxHashHex()
+    xxhashBytes(bytes)
 
 /** 1.0.32: the message for a manifest fetch that found no sender.
  * A network that was lost and could not be rejoined says so plainly
