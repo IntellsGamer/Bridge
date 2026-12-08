@@ -1,6 +1,5 @@
 package com.aqua.bridge.ui
 
-import com.aqua.bridge.transfer.xxHashFactory
 
 import android.Manifest
 import android.app.Activity
@@ -105,7 +104,7 @@ import com.aqua.bridge.transfer.saveNo5GHz
 import com.aqua.bridge.transfer.savedSupports5GHz
 import com.aqua.bridge.transfer.supports5GHzP2p
 import com.aqua.bridge.transfer.TransferStats
-import com.aqua.bridge.transfer.HASH_BUFFER_SIZE
+import com.aqua.bridge.transfer.xxhashInputStream
 import com.aqua.bridge.transfer.TransferDescriptor
 import com.aqua.bridge.transfer.bluetoothPermissions
 import com.aqua.bridge.transfer.localIpv4Addresses
@@ -1402,16 +1401,9 @@ fun SendScreen(
                     if (prepareCancelled.get()) throw CancellationException("Verify cancelled")
                     preparingStatus = "Checking files… ${i + 1} of ${selected.size}"
                     val hash = try {
-                        val hash64 = xxHashFactory.newStreamingHash64(0)
                         openSelectedFile(item).use { input ->
-                            val buf = ByteArray(HASH_BUFFER_SIZE)
-                            var n: Int
-                            while (input.read(buf).also { n = it } != -1) {
-                                if (prepareCancelled.get()) throw CancellationException("Verify cancelled")
-                                hash64.update(buf, 0, n)
-                            }
+                            xxhashInputStream(input, item.size)
                         }
-                        "%016x".format(hash64.value)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

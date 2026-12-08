@@ -190,6 +190,18 @@ val xxHashFactory: XXHashFactory by lazy {
 }
 
 fun xxhashFile(file: File): String {
+    // 2.3.5: one JNI call when the file fits in memory. The
+    // streaming hash crossed JNI once per chunk, and on a
+    // low-end phone that JNI + array-pin overhead made the
+    // check slower than hardware SHA-256 even though xxHash
+    // itself is faster. 138 files / 250 MB took 30s streaming
+    // vs 10-20s on SHA-256, with Native confirmed loading.
+    // One call per file instead of one per chunk.
+    val size = file.length()
+    if (size in 1..(16 * 1024 * 1024)) {
+        val bytes = file.readBytes()
+        return "%016x".format(xxHashFactory.hash64().hash(bytes, 0, bytes.size, 0))
+    }
     val hash = xxHashFactory.newStreamingHash64(0)
     FileInputStream(file).use { input ->
         val buf = ByteArray(HASH_BUFFER_SIZE)
@@ -201,6 +213,23 @@ fun xxhashFile(file: File): String {
 
 fun xxhashBytes(bytes: ByteArray): String =
     "%016x".format(xxHashFactory.hash64().hash(bytes, 0, bytes.size, 0))
+
+// 2.3.5: hash an input stream with one JNI call when the
+// content fits in memory. Same reason as xxhashFile above:
+// one call per file instead of one per chunk.
+fun xxhashInputStream(input: java.io.InputStream, size: Long): String {
+    if (size in 1..(16 * 1024 * 1024)) {
+        val bytes = input.readBytes()
+        return "%016x".format(xxHashFactory.hash64().hash(bytes, 0, bytes.size, 0))
+    }
+    val hash = xxHashFactory.newStreamingHash64(0)
+    val buf = ByteArray(HASH_BUFFER_SIZE)
+    var n: Int
+    while (input.read(buf).also { n = it } != -1) {
+        hash.update(buf, 0, n)
+    }
+    return "%016x".format(hash.value)
+}
 
 fun xxhashStream(input: java.io.InputStream, output: java.io.OutputStream): String {
     val hash = xxHashFactory.newStreamingHash64(0)
