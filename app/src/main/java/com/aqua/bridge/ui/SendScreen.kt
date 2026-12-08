@@ -93,6 +93,7 @@ import com.aqua.bridge.transfer.BluetoothHello
 import com.aqua.bridge.transfer.DirectMode
 import com.aqua.bridge.transfer.autoTransportOrder
 import com.aqua.bridge.transfer.directTransportOrder
+import com.aqua.bridge.transfer.DirectNetworkInfo
 import com.aqua.bridge.transfer.DirectNetworkHelper
 import com.aqua.bridge.transfer.LocalHotspotManager
 import com.aqua.bridge.transfer.QrCode
