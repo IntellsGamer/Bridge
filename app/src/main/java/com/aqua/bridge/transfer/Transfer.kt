@@ -493,7 +493,19 @@ class TransferServer(
                 "/done" -> {
                     // 2.2.60: the receiver is fully done. Safe to
                     // close the connection now.
+                    // 2.2.64: /done means every file landed, even if
+                    // an ack was lost on the way. Mark them all acked
+                    // and complete the transfer, so the sender does
+                    // not sit waiting on a lost ack. (The receiver
+                    // no longer re-acks everything at the end, so
+                    // /done is the only guarantee the sender gets.)
                     _receiverDone.value = true
+                    for (i in files.indices) ackedIndices.add(i)
+                    _ackedIndices.value = ackedIndices.toSet()
+                    if (files.isNotEmpty()) {
+                        _state.value = State.COMPLETED
+                        downloading = false
+                    }
                     writeResponse(client, 200, "OK", ByteArray(0))
                     // Stop after the response has a moment to flush.
                     Thread {

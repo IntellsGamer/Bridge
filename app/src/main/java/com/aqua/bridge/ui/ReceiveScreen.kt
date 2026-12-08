@@ -103,6 +103,7 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.common.InputImage
 import androidx.camera.core.ImageProxy
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -110,6 +111,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
@@ -1049,11 +1051,18 @@ fun ReceiveScreen(
                         is FileOutcome.Failed -> return false
                     }
                 }
-                // 2.2.54: batch the downloads. Small files go up to
-                // 3 at a time; a large file goes alone (a batch of
-                // one is sequential, so the same code serves both).
-                var idx = 0
-                while (idx < manifest.files.size) {
+                // 2.2.64: sliding window, not batches. Up to 3 small
+                // files download at once; the moment one finishes,
+                // the next starts in its place. Before this, a batch
+                // of 3 waited for its slowest file before the next
+                // batch started, so fast files' slots sat idle while
+                // the tail crawled. A large file still goes alone.
+                val pending = ArrayDeque<Int>()
+                for (i in manifest.files.indices) {
+                    if (i !in completedIndices) pending.addLast(i)
+                }
+                val running = mutableMapOf<Int, Deferred<FileOutcome>>()
+                while (pending.isNotEmpty() || running.isNotEmpty()) {
                     if (downloadCancelled.get()) break
                     // 2.2.0: keep-alive. Two missed pings means the
                     // sender is gone; stop here and offer to pair
@@ -1062,38 +1071,58 @@ fun ReceiveScreen(
                         disconnectedMidway = true
                         break
                     }
-                    val (batch, nextIdx) = nextDownloadBatch(
-                        manifest.files.map { it.size }, idx, completedIndices
-                    )
-                    if (batch.isEmpty()) { idx = nextIdx; continue }
-                    // The single-file display follows the first file
-                    // in the batch.
+                    // Fill free slots. A large file only starts when
+                    // nothing else is running, so it goes alone.
+                    while (running.size < PARALLEL_DOWNLOADS && pending.isNotEmpty()) {
+                        val next = pending.first()
+                        if (manifest.files[next].size >= SMALL_FILE_MAX_BYTES) {
+                            if (running.isEmpty()) {
+                                pending.removeFirst()
+                                running[next] = async { downloadOneFile(next, manifest.files[next]) }
+                            }
+                            break
+                        }
+                        pending.removeFirst()
+                        running[next] = async { downloadOneFile(next, manifest.files[next]) }
+                    }
+                    if (running.isEmpty()) break
+                    // The single-file display follows the earliest
+                    // file still downloading.
                     withContext(Dispatchers.Main) {
                         phase = ReceivePhase.DOWNLOADING
                         reconnecting = false
-                        val first = manifest.files[batch[0]]
+                        val firstIdx = running.keys.min()
+                        val first = manifest.files[firstIdx]
                         currentFile = first.path
-                        currentFileIndex = batch[0] + 1
+                        currentFileIndex = firstIdx + 1
                         currentFileTotal = first.size
-                        currentFileDownloaded = 0L
+                        currentFileDownloaded = inFlight[firstIdx] ?: 0L
                     }
-                    val outcomes = coroutineScope {
-                        batch.map { i -> async { downloadOneFile(i, manifest.files[i]) } }.awaitAll()
+                    // Wait for the first download to finish, apply
+                    // it, then loop around to fill the freed slot.
+                    val (finishedIndex, outcome) = select<Pair<Int, FileOutcome>> {
+                        for ((index, deferred) in running) {
+                            deferred.onAwait { result -> index to result }
+                        }
                     }
-                    var batchFailed = false
-                    for ((k, outcome) in batch.zip(outcomes)) {
-                        if (!applyOutcome(k, outcome)) batchFailed = true
-                    }
-                    downloadedBytes = totalDownloaded.get() + inFlight.values.sum()
-                    if (batchFailed) {
+                    running.remove(finishedIndex)
+                    if (!applyOutcome(finishedIndex, outcome)) {
                         // All 3 attempts failed for a file: the
-                        // connection is gone, not the file. Stop
-                        // here and offer to pair again and resume,
-                        // instead of failing the whole transfer.
+                        // connection is gone, not the file. Cancel
+                        // the rest and offer to pair again and
+                        // resume, instead of failing the whole
+                        // transfer.
+                        for ((_, deferred) in running) deferred.cancel()
                         disconnectedMidway = true
                         break
                     }
-                    idx = nextIdx
+                    downloadedBytes = totalDownloaded.get() + inFlight.values.sum()
+                }
+                // If the loop broke on cancel or a dead keep-alive,
+                // stop the downloads still in flight so the transfer
+                // ends cleanly.
+                if (downloadCancelled.get() || keepAliveFailures.get() >= 2) {
+                    for ((_, deferred) in running) deferred.cancel()
                 }
                 // 2.2.0: safe-disconnect drain (Quick Share). The files
                 // are all here; give the sender one final complete ack
@@ -1111,14 +1140,18 @@ fun ReceiveScreen(
                 keepAliveJob.cancel()
                 val allDone = !disconnectedMidway && !downloadCancelled.get()
                 if (allDone) {
-                    val doneIndices = completedIndices.toList()
+                    // 2.2.64: no final ack drain any more. Each file
+                    // is already acked the moment it lands (in
+                    // downloadOneFile), so re-acking everything at
+                    // the end was one network call per file for
+                    // nothing. Only /done goes out now, once, when
+                    // the overall transfer is 100%. The sender
+                    // treats /done as "everything landed", so a
+                    // lost ack cannot leave it waiting.
                     val doneDesc = workingDesc
                     val doneNet = downloadNet()
                     scope.launch(Dispatchers.IO) {
                         try {
-                            for (i in doneIndices) {
-                                TransferClient.ack(doneDesc, i, network = doneNet)
-                            }
                             delay(1000)
                             // 2.2.60: tell the sender the receiver is fully
                             // done — every file verified AND finalised.
