@@ -225,6 +225,20 @@ class SendState {
     val sentByIndex = mutableStateOf<Map<Int, Long>>(emptyMap())
     val acked = mutableStateOf<Set<Int>>(emptySet())
     val speedText = mutableStateOf("")
+    // 2.3.9: the receiver-done flag, latched. The server's own
+    // flow dies with the server (stopAll nulls it, and the UI
+    // then reads a fresh false flow), so the completed screen
+    // kept warning that the receiver had not finished even
+    // after /done arrived. This latch is fed by a collector
+    // that holds the server, so it survives the server being
+    // stopped and nulled — including the 30s fallback, which
+    // marks the receiver done on the stopped server.
+    val receiverDoneLatched = MutableStateFlow(false)
+    // 2.3.9: the delayed stop after a completed transfer (see
+    // the COMPLETED branch). Cancelled when a new session
+    // starts or the user cancels, so it never kills a fresh
+    // transfer's hotspot.
+    var pendingStopJob: Job? = null
     val disconnected = mutableStateOf(false)
     val showDisconnectDialog = mutableStateOf(false)
     val showQrAgain = mutableStateOf(false)
@@ -267,6 +281,8 @@ fun stopSendSession(
     hotspotManager: LocalHotspotManager,
     p2pManager: WifiDirectManager,
 ) {
+    state.pendingStopJob?.cancel()
+    state.pendingStopJob = null
     state.server.value?.stop()
     state.server.value = null
     hotspotManager.stop()
@@ -483,7 +499,10 @@ fun SendScreen(
     // 2.2.60: whether the receiver has said it is fully done.
     // Read from the server's flow so the button enables the
     // moment /done arrives.
-    val receiverDone by (server?.receiverDone ?: MutableStateFlow(false)).collectAsState()
+    // 2.3.9: the latched receiver-done flag, not the server's
+    // flow — the server is nulled when the session stops, and
+    // its flow would read false after that.
+    val receiverDone by state.receiverDoneLatched.collectAsState()
 
     // 1.0.7: the hotspot and Wi-Fi Direct both need NEARBY_WIFI_DEVICES
     // on Android 13+, and the Send screen never asked for it, so on a
@@ -1416,6 +1435,13 @@ fun SendScreen(
                 sentBytes = 0L
                 speedMeter.reset()
                 speedText = ""
+                // 2.3.9: fresh session, fresh done flag. The latch
+                // starts false, and a previous session's delayed
+                // stop is cancelled so it never kills this
+                // transfer's hotspot.
+                state.receiverDoneLatched.value = false
+                state.pendingStopJob?.cancel()
+                state.pendingStopJob = null
                 val session = TransferServer.newSessionId()
                 val token = TransferServer.newToken()
                 val expiry = System.currentTimeMillis() + 10 * 60 * 1000
@@ -1488,9 +1514,21 @@ fun SendScreen(
                 scope.launch {
                     srv.ackedIndicesFlow.collect { acked = it }
                 }
+                // 2.3.9: mirror the server's receiver-done flag
+                // into the latch. This collector holds the server,
+                // so it keeps working after stopAll() nulls the
+                // session's server reference — the completed
+                // screen reads the latch, not the nulled server.
                 scope.launch {
-                    srv.state.collect { state ->
-                        when (state) {
+                    srv.receiverDone.collect { state.receiverDoneLatched.value = it }
+                }
+                scope.launch {
+                    // 2.3.9: the parameter is named srvState, not
+                    // state — state is the SendState here, and the
+                    // COMPLETED branch below needs it (the delayed
+                    // stop reads state.pendingStopJob).
+                    srv.state.collect { srvState ->
+                        when (srvState) {
                             TransferServer.State.DOWNLOADING -> {
                                 phase = SendPhase.DOWNLOADING
                                 disconnected = false
@@ -1551,7 +1589,31 @@ fun SendScreen(
                                     )
                                     transferStartMs[0] = 0L
                                 }
-                                stopAll()
+                                // 2.3.9: do NOT stop everything
+                                // here. The receiver sends /done
+                                // only after it has finalised the
+                                // last file, which is after the
+                                // last ack — so stopping the server
+                                // on the last ack closed the door
+                                // on /done: all three retries hit a
+                                // dead server, and "Send more
+                                // files" warned forever that the
+                                // receiver had not finished. The
+                                // server stops itself — /done stops
+                                // it 500ms after answering, and the
+                                // 30s fallback stops it if /done
+                                // never comes — so the UI only stops
+                                // the hotspot and the service 35s
+                                // later, and only if no new session
+                                // has started since.
+                                state.pendingStopJob?.cancel()
+                                state.pendingStopJob = scope.launch {
+                                    delay(35_000)
+                                    if (state.server.value == srv) {
+                                        stopAll()
+                                    }
+                                    state.pendingStopJob = null
+                                }
                             }
                             TransferServer.State.FAILED -> {
                                 phase = SendPhase.FAILED
