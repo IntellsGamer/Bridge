@@ -389,6 +389,12 @@ class TransferServer(
     // map; a finished file is removed when its stream closes.
     private val _sentByIndexFlow = MutableStateFlow<Map<Int, Long>>(emptyMap())
     val sentByIndexFlow: StateFlow<Map<Int, Long>> = _sentByIndexFlow.asStateFlow()
+    // 2.3.10: one lock for both progress maps. Up to 3 /file
+    // handler threads plus the /ack and /done handlers all touch
+    // them, and they were plain maps — a race could drop a file
+    // from the sender's per-file cards while the receiver still
+    // showed it in its 3-file window.
+    private val progressLock = Any()
     private val sentByIndex = mutableMapOf<Int, Long>()
     // 2.2.64: bytes of files whose stream already closed, kept
     // apart from sentByIndex (which only holds files still in
@@ -397,8 +403,9 @@ class TransferServer(
     // dropped from the map, so the overall bar only counted the
     // file still streaming and fell back to 0% on the last file.
     private val completedBytesByIndex = mutableMapOf<Int, Long>()
-    private fun totalSentBytes(): Long =
+    private fun totalSentBytes(): Long = synchronized(progressLock) {
         completedBytesByIndex.values.sum() + sentByIndex.values.sum()
+    }
     // 2.2.54: the file streams currently in flight. Was a single
     // socket; parallel downloads run up to 3 at once, so it is a
     // set now. The stall watchdog closes every client in it when
@@ -591,6 +598,18 @@ class TransferServer(
                     }
                     ackedIndices.add(index)
                     _ackedIndices.value = ackedIndices.toSet()
+                    // 2.3.10: the receiver confirmed this file, so
+                    // its card can go away now and its bytes move
+                    // to the completed count. A file the receiver
+                    // deduped (never streamed) is not in the map,
+                    // so it moves nothing — its bytes were never
+                    // sent, and the overall count must not gain
+                    // them.
+                    synchronized(progressLock) {
+                        sentByIndex.remove(index)?.let { completedBytesByIndex[index] = it }
+                    }
+                    _sentBytes.value = totalSentBytes()
+                    _sentByIndexFlow.value = synchronized(progressLock) { sentByIndex.toMap() }
                     if (ackedIndices.size >= files.size && files.isNotEmpty()) {
                         _state.value = State.COMPLETED
                         downloading = false
@@ -632,6 +651,17 @@ class TransferServer(
                     _receiverDone.value = true
                     for (i in files.indices) ackedIndices.add(i)
                     _ackedIndices.value = ackedIndices.toSet()
+                    // 2.3.10: a lost ack must not leave a file's
+                    // card up, or its bytes out of the completed
+                    // count. /done means every file landed, so
+                    // move whatever is still in flight to
+                    // completed and clear the cards.
+                    synchronized(progressLock) {
+                        for ((i, bytes) in sentByIndex) completedBytesByIndex[i] = bytes
+                        sentByIndex.clear()
+                    }
+                    _sentBytes.value = totalSentBytes()
+                    _sentByIndexFlow.value = synchronized(progressLock) { sentByIndex.toMap() }
                     if (files.isNotEmpty()) {
                         _state.value = State.COMPLETED
                         downloading = false
@@ -670,10 +700,12 @@ class TransferServer(
                     // to it.
                     _currentIndex.value = index
                     _currentSent.value = 0L
-                    sentByIndex[index] = 0L
-                    completedBytesByIndex.remove(index)
+                    synchronized(progressLock) {
+                        sentByIndex[index] = 0L
+                        completedBytesByIndex.remove(index)
+                    }
                     _sentBytes.value = totalSentBytes()
-                    _sentByIndexFlow.value = sentByIndex.toMap()
+                    _sentByIndexFlow.value = synchronized(progressLock) { sentByIndex.toMap() }
                     val buf = ByteArray(IO_BUFFER_SIZE)
                     openFile(item).use { fileIn ->
                         var n: Int
@@ -681,22 +713,29 @@ class TransferServer(
                             client.getOutputStream().write(buf, 0, n)
                             lastChunkMs = System.currentTimeMillis()
                             lastActivityMs = lastChunkMs
-                            val soFar = (sentByIndex[index] ?: 0L) + n
-                            sentByIndex[index] = soFar
+                            val soFar = synchronized(progressLock) {
+                                val s = (sentByIndex[index] ?: 0L) + n
+                                sentByIndex[index] = s
+                                s
+                            }
                             _currentSent.value = soFar
                             _sentBytes.value = totalSentBytes()
-                            _sentByIndexFlow.value = sentByIndex.toMap()
+                            _sentByIndexFlow.value = synchronized(progressLock) { sentByIndex.toMap() }
                         }
                     }
                     client.getOutputStream().flush()
-                    // Completion is ack-based now: the receiver confirms
-                    // each file after its hash check, via /ack. The
-                    // file leaves the in-flight map (its card goes
-                    // away) but its bytes stay in the overall count.
-                    completedBytesByIndex[index] = sentByIndex[index] ?: 0L
-                    sentByIndex.remove(index)
+                    // 2.3.10: completion is ack-based now — the
+                    // receiver confirms each file after its hash
+                    // check and rename, via /ack. The file STAYS in
+                    // the per-file map (its card stays, at 100%)
+                    // until that ack lands. Dropping it here, at
+                    // stream-close, made the sender show fewer
+                    // cards than the receiver's 3-file window,
+                    // which keeps its cards until the ack. Its
+                    // bytes stay in the overall count through
+                    // sentByIndex until the ack moves them.
                     _sentBytes.value = totalSentBytes()
-                    _sentByIndexFlow.value = sentByIndex.toMap()
+                    _sentByIndexFlow.value = synchronized(progressLock) { sentByIndex.toMap() }
                 }
                 // 2.2.0: keep-alive (Quick Share). The receiver pings
                 // every 10s while a transfer is running, so the sender
@@ -722,9 +761,9 @@ class TransferServer(
             // A dropped stream's partial bytes do not count: the
             // file is re-sent from scratch, so they are dropped
             // here and never reach the completed count.
-            servingIndex?.let { sentByIndex.remove(it) }
+            servingIndex?.let { idx -> synchronized(progressLock) { sentByIndex.remove(idx) } }
             _sentBytes.value = totalSentBytes()
-            _sentByIndexFlow.value = sentByIndex.toMap()
+            _sentByIndexFlow.value = synchronized(progressLock) { sentByIndex.toMap() }
             if (activeFileClients.isEmpty()) {
                 downloading = false
                 if (_state.value == State.DOWNLOADING) {
