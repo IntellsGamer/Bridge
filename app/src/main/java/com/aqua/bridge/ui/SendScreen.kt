@@ -1728,18 +1728,23 @@ fun SendScreen(
                         )
                     }
                 }
-                // 2.2.54: one card per file currently being sent
-                // (up to 3 at a time for small files), each with its
-                // own progress bar. Falls back to the single current
-                // file when the per-file map is empty.
-                val activeCards = if (sentByIndex.isNotEmpty()) {
-                    sentByIndex.keys.sorted()
-                } else if (currentIndex >= 0) {
-                    listOf(currentIndex)
-                } else emptyList()
+                // 2.3.11: one card per file not yet confirmed, each
+                // with its own progress bar. The old code only
+                // showed files currently in the in-flight map, so
+                // on a fast transfer the map could shrink to 1
+                // file before the screen ever rendered a frame
+                // with all 3 — the other two never appeared at
+                // all, even though the server was serving them
+                // fine. Now every unconfirmed file has a card
+                // from the first frame, and its progress comes
+                // from the per-file map (0% before its stream
+                // starts, 100% once it finished and is awaiting
+                // its ack, which 2.3.10 keeps in the map).
+                // Confirmed files move to the Files list below.
+                val activeCards = selected.indices.filter { it !in acked }
                 for (i in activeCards) {
                     val current = selected.getOrNull(i) ?: continue
-                    val sent = sentByIndex[i] ?: currentSent
+                    val sent = sentByIndex[i] ?: 0L
                     Card {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
