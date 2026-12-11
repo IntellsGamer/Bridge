@@ -34,12 +34,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -66,7 +73,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
@@ -1725,16 +1736,68 @@ fun ReceiveScreen(
                 // card and the hint under the camera already say
                 // "scan the QR code" — a title said it a third time.
                 if (phase == ReceivePhase.SCANNING) {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(
-                            Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (!cameraGranted) {
-                                Button(onClick = { cameraLauncher.launch(Manifest.permission.CAMERA) }) {
-                                    Text("Allow camera to scan")
-                                }
-                            } else if (wifiOn && !vpnOn && wifiGranted && locationOn) {
+                    // The gates live in their own section before the
+                    // scanner, with the fix right there, instead of
+                    // rows crammed inside the scanner card.
+                    val gatesBlocked = !cameraGranted || !wifiOn || vpnOn || !locationOn || !wifiGranted
+                    if (gatesBlocked) {
+                        Text("Before you scan", style = MaterialTheme.typography.titleMedium)
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            ) {
+                                GateRow(
+                                    icon = Icons.Filled.Wifi,
+                                    title = "Wi-Fi",
+                                    subtitle = if (wifiOn) "On, ready to join the sender." else "Off — needed to join the sender.",
+                                    ok = wifiOn,
+                                    actionLabel = "Turn on",
+                                    onAction = { wifiSettingsLauncher.launch(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                                )
+                                GateRow(
+                                    icon = Icons.Filled.VpnKey,
+                                    title = "VPN",
+                                    subtitle = if (vpnOn) "On — it blocks the transfer." else "Off.",
+                                    ok = !vpnOn,
+                                    actionLabel = "Turn off",
+                                    onAction = { vpnSettingsLauncher.launch(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                                )
+                                GateRow(
+                                    icon = Icons.Filled.LocationOn,
+                                    title = "Location",
+                                    subtitle = if (locationOn) "On, needed to find the sender." else "Off — Wi-Fi Direct can't find the sender.",
+                                    ok = locationOn,
+                                    actionLabel = "Turn on",
+                                    onAction = { locationSettingsLauncher.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                                )
+                                GateRow(
+                                    icon = Icons.Filled.PhotoCamera,
+                                    title = "Camera permission",
+                                    subtitle = if (cameraGranted) "Granted." else "Needed to scan the QR code.",
+                                    ok = cameraGranted,
+                                    actionLabel = "Allow",
+                                    onAction = { cameraLauncher.launch(Manifest.permission.CAMERA) }
+                                )
+                                GateRow(
+                                    icon = Icons.Filled.Wifi,
+                                    title = "Wi-Fi permission",
+                                    subtitle = if (wifiGranted) "Granted." else "Needed to find the sender.",
+                                    ok = wifiGranted,
+                                    actionLabel = "Grant",
+                                    onAction = { wifiLauncher.launch(wifiPermission) }
+                                )
+                            }
+                        }
+                    }
+                    // The scanner card is just the camera and the
+                    // hint now. No fake QR, no scan line, only the
+                    // corner brackets as the viewfinder.
+                    if (cameraGranted) {
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Box(
                                     Modifier.fillMaxWidth().height(320.dp)
                                         .clip(RoundedCornerShape(12.dp))
@@ -1743,86 +1806,28 @@ fun ReceiveScreen(
                                         onCode = { raw -> onQrCode(raw) },
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                    Box(
+                                        Modifier.size(200.dp).align(Alignment.Center)
+                                            .drawBehind {
+                                                val stroke = 4.dp.toPx()
+                                                val len = 34.dp.toPx()
+                                                val c = Color.White
+                                                drawLine(c, Offset(0f, 0f), Offset(len, 0f), stroke)
+                                                drawLine(c, Offset(0f, 0f), Offset(0f, len), stroke)
+                                                drawLine(c, Offset(size.width - len, 0f), Offset(size.width, 0f), stroke)
+                                                drawLine(c, Offset(size.width, 0f), Offset(size.width, len), stroke)
+                                                drawLine(c, Offset(0f, size.height - len), Offset(0f, size.height), stroke)
+                                                drawLine(c, Offset(0f, size.height), Offset(len, size.height), stroke)
+                                                drawLine(c, Offset(size.width - len, size.height), Offset(size.width, size.height), stroke)
+                                                drawLine(c, Offset(size.width, size.height - len), Offset(size.width, size.height), stroke)
+                                            }
+                                    )
                                 }
                                 Text(
                                     "Point the camera at the sender's QR code.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            } else {
-                                // Gates as rows inside the card, one
-                                // line per missing piece with a small
-                                // text action. Receiving needs Wi-Fi on
-                                // and the VPN off; prompt for them here
-                                // instead of failing the join with a
-                                // cryptic error.
-                                if (!wifiOn) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            "Wi-Fi is off — needed to join the sender.",
-                                            Modifier.weight(1f),
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                        TextButton(onClick = {
-                                            wifiSettingsLauncher.launch(Intent(Settings.ACTION_WIFI_SETTINGS))
-                                        }) { Text("Turn on") }
-                                    }
-                                }
-                                if (vpnOn) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            "VPN is on — it blocks the transfer.",
-                                            Modifier.weight(1f),
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                        TextButton(onClick = {
-                                            vpnSettingsLauncher.launch(Intent(Settings.ACTION_VPN_SETTINGS))
-                                        }) { Text("Turn off") }
-                                    }
-                                }
-                                // 2.2.42: Location off is a gate too —
-                                // Wi-Fi Direct can't find the sender
-                                // without it, so the scan would sit
-                                // there forever instead of failing
-                                // with a reason.
-                                if (!locationOn) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            "Location is off — Wi-Fi Direct can't find the sender.",
-                                            Modifier.weight(1f),
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                        TextButton(onClick = {
-                                            locationSettingsLauncher.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-                                        }) { Text("Turn on") }
-                                    }
-                                }
-                                if (!wifiGranted) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            "Wi-Fi permission needed.",
-                                            Modifier.weight(1f),
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                        TextButton(onClick = { wifiLauncher.launch(wifiPermission) }) { Text("Grant") }
-                                    }
-                                }
                             }
                         }
                     }
@@ -2109,4 +2114,45 @@ fun QrScannerView(
         },
         modifier = modifier
     )
+}
+
+// One gate row in the "Before you scan" section: a Material icon
+// in a circle, the gate name and state, and the fix action when it
+// is not OK (a check mark when it is). Every icon uses the same
+// tint so no gate looks different from the others.
+@Composable
+private fun GateRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    ok: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            Modifier.size(40.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (ok) {
+            Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        } else {
+            TextButton(onClick = onAction) { Text(actionLabel) }
+        }
+    }
 }

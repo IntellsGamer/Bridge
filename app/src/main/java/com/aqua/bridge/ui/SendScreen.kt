@@ -75,10 +75,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -2132,7 +2134,16 @@ fun SendScreen(
                             if (defaultMode == DirectMode.AUTO) "Frequency Band (Wi-Fi Direct only):"
                             else "Frequency Band:",
                             Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium
+                            // The full label only fits on one row on a
+                            // small phone when it is a touch smaller
+                            // than bodyMedium. Tablets keep the old
+                            // 14sp; the size comes from the screen
+                            // width, 600dp is the tablet break.
+                            style = if (LocalConfiguration.current.screenWidthDp >= 600) {
+                                MaterialTheme.typography.bodyMedium
+                            } else {
+                                MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp)
+                            }
                         )
                         Text(
                             "5 GHz",
