@@ -269,22 +269,25 @@ fun ReceiveFileCard(
     }
 }
 
-// 2.2.54: files smaller than this download up to 5 at a time over
+// 2.2.54: files smaller than this download up to 3 at a time over
 // parallel HTTP/1.1 connections. A small file's whole transfer is
 // mostly one round trip plus its hash and ack, so downloading
-// five at once keeps the link busy while each file's hash and
+// three at once keeps the link busy while each file's hash and
 // ack finish. A big file (16 MiB or more) never runs alongside
 // another big file: one big stream already saturates the link,
 // and parallel big streams just split it. When a big file is
-// running, small files fill the remaining slots, so the window is
-// 5 small, or 1 big + up to 4 small, or 1 big alone when the next
+// running, at most one small file joins it, so the window is
+// 3 small, or 1 big + 1 small, or 1 big alone when the next
 // file is big too.
-// 2.3.33: the window is 5, not 3. When a file hits 100% and is
-// verifying, its slot frees at once (the ack flies in the
-// background), so the next download starts without waiting for
-// the checksum and ack to finish.
+// 2.3.34: the window stays 3. When a file hits 100% and is
+// verified, its slot frees at once — its ack flies in the
+// background — so the next download starts without waiting for
+// the finished file to clear. The file being verified and acked
+// does not hold a download slot, so the pipeline can hold up to
+// 5 files at once (3 downloading + up to 2 finishing), but only
+// 3 download at a time.
 const val SMALL_FILE_MAX_BYTES = 16L * 1024 * 1024
-const val PARALLEL_DOWNLOADS = 5
+const val PARALLEL_DOWNLOADS = 3
 
 // 2.2.54: one file's download outcome, for the parallel batches.
 // Done carries the saved path and size; Failed means all 3
@@ -297,7 +300,7 @@ sealed interface FileOutcome {
 }
 
 // 2.2.54: the next batch of file indices to download together.
-// Small files go up to 5 at a time; a large file goes alone.
+// Small files go up to 3 at a time; a large file goes alone.
 // Skips indices already completed. Returns the batch and the
 // index to resume scanning from after it.
 fun nextDownloadBatch(
@@ -340,7 +343,7 @@ class ReceiveState {
     val currentFileDownloaded = mutableStateOf(0L)
     val currentFileTotal = mutableStateOf(0L)
     // 2.2.54: the files currently downloading, one entry per
-    // active file (up to 5: 5 small, or 1 big + up to 4 small). The UI
+    // active file (up to 3: 3 small, or 1 big + 1 small). The UI
     // shows a card per active file, each with its own progress
     // bar.
     // 2.3.33: a snapshot map keyed by file index, not a list.
@@ -1151,20 +1154,20 @@ fun ReceiveScreen(
                         is FileOutcome.Failed -> return false
                     }
                 }
-                // 2.2.64: sliding window, not batches. Up to 5 files
+                // 2.2.64: sliding window, not batches. Up to 3 files
                 // download at once; the moment one finishes, the
                 // next starts in its place. Before this, a batch
                 // of 3 waited for its slowest file before the next
                 // batch started, so fast files' slots sat idle while
                 // the tail crawled. A large file never runs
                 // alongside another large file. When one is running,
-                // small files fill the remaining slots, so the window
-                // is 5 small, or 1 big + up to 4 small, or 1 big
-                // alone when the next file is big too.
-                // 2.3.33: the window is 5, not 3, and a file's slot
-                // frees the moment it is verified (its ack flies
-                // in the background), so a 100% file being
-                // checksummed no longer holds a slot idle.
+                // at most one small file joins it, so the window is
+                // 3 small, or 1 big + 1 small, or 1 big alone when
+                // the next file is big too.
+                // 2.3.34: the window stays 3. A file that hits 100%
+                // and is verified frees its slot at once (its ack
+                // flies in the background), so the next download
+                // starts while the finished file is still clearing.
                 val pending = ArrayDeque<Int>()
                 for (i in manifest.files.indices) {
                     if (i !in completedIndices) pending.addLast(i)
@@ -1208,16 +1211,17 @@ fun ReceiveScreen(
                     }
                     // Fill free slots. A large file only starts
                     // when no other large file is running, so it
-                    // may run alongside small files but never
+                    // may run alongside one small file but never
                     // alongside another large file. If the next
                     // file is large and one is already running,
                     // wait — do not put a second large file in
-                    // the window. A small file joins whenever a
-                    // slot is free, up to 5 at once, so the window
-                    // is 5 small, or 1 big + up to 4 small.
-                    // 2.3.33: the cap when a big file is running
-                    // was 2 total (1 big + 1 small); with 5
-                    // windows the small files fill the rest.
+                    // the window. A small file joins when a slot
+                    // is free, but when a large file is running
+                    // the window caps at 2 total (1 big + 1
+                    // small), so the big stream keeps most of
+                    // the link and the small file still finishes
+                    // fast instead of splitting the remainder
+                    // three ways.
                     while (running.size < PARALLEL_DOWNLOADS && pending.isNotEmpty()) {
                         val next = pending.first()
                         val bigRunning = running.keys.any { manifest.files[it].size >= SMALL_FILE_MAX_BYTES }
@@ -1228,6 +1232,7 @@ fun ReceiveScreen(
                             }
                             break
                         }
+                        if (bigRunning && running.size >= 2) break
                         pending.removeFirst()
                         running[next] = async { downloadOneFile(next, manifest.files[next]) }
                     }
@@ -1702,8 +1707,8 @@ fun ReceiveScreen(
                         }
                     }
                     // 2.2.54: one card per file currently downloading
-                    // (up to 5 at a time: 5 small, or 1 big + up to
-                    // 4 small), each with its own progress bar. Falls
+                    // (up to 3 at a time: 3 small, or 1 big + 1
+                    // small), each with its own progress bar. Falls
                     // back to the single current-file card when the
                     // active map is empty.
                     // 2.3.33: each card is its own composable

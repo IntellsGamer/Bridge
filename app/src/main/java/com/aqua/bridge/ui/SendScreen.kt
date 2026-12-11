@@ -224,7 +224,7 @@ class SendState {
     val currentIndex = mutableStateOf(-1)
     val currentSent = mutableStateOf(0L)
     // 2.2.54: bytes sent per file index, for the multi-card UI —
-    // one card per file currently downloading (up to 5 at a time
+    // one card per file currently downloading (up to 3 at a time
     // for small files). Only indices with bytes in flight are in
     // the map.
     // 2.3.33: a snapshot map, not a whole-map state. The server
