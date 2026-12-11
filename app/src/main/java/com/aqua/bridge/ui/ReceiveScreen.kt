@@ -1040,6 +1040,21 @@ fun ReceiveScreen(
                             TransferClient.ack(workingDesc, index, network = downloadNet())
                             return FileOutcome.Done(savedPath, entry.size)
                         } catch (e: Exception) {
+                            // A failed attempt can mean the network
+                            // is gone, not just a blip. The tablet
+                            // drops the no-internet hotspot and falls
+                            // back to home Wi-Fi mid-transfer, so a
+                            // retry on a dead network burns all 3
+                            // attempts and kills the transfer at 98%.
+                            // If the direct network is lost, re-join
+                            // it before the next attempt, so the
+                            // retry actually reaches the sender.
+                            if (directGone() && desc.ssid != null && desc.hotspotPass != null) {
+                                try {
+                                    joiner.join(desc.ssid!!, desc.hotspotPass!!, 30_000)
+                                } catch (_: Exception) {
+                                }
+                            }
                             // Retry (up to 3 attempts).
                         }
                     }
