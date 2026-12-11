@@ -1398,6 +1398,19 @@ fun SendScreen(
         }
         missingRequirements = emptyList()
         showRequirementsDialog = false
+        // 2.3.16: a new session starts here, so the previous
+        // session is struck down now, not 35s later and not
+        // after hashing. Cancel its delayed stop first, or the
+        // timer can fire mid-hash and stop the transport the
+        // new session is about to use. Stop its server too —
+        // it has served its files, and the receiver already
+        // has them; /done from the old receiver is no longer
+        // needed once the user moves on. The hotspot and P2P
+        // group are restarted by setupDirect below.
+        state.pendingStopJob?.cancel()
+        state.pendingStopJob = null
+        state.server.value?.stop()
+        state.server.value = null
         // 2.2.62: fresh 5 GHz channel check, only now that a send
         // is actually starting — never on app open, and never with
         // Wi-Fi off (the requirements check above already ensures
@@ -1438,12 +1451,11 @@ fun SendScreen(
                 speedMeter.reset()
                 speedText = ""
                 // 2.3.9: fresh session, fresh done flag. The latch
-                // starts false, and a previous session's delayed
-                // stop is cancelled so it never kills this
-                // transfer's hotspot.
+                // starts false. The previous session's delayed stop
+                // and server were already struck down when this
+                // transfer started, before hashing, so the timer
+                // can never fire mid-hash.
                 state.receiverDoneLatched.value = false
-                state.pendingStopJob?.cancel()
-                state.pendingStopJob = null
                 val session = TransferServer.newSessionId()
                 val token = TransferServer.newToken()
                 val expiry = System.currentTimeMillis() + 10 * 60 * 1000
