@@ -73,9 +73,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -443,6 +440,10 @@ fun ReceiveScreen(
         ContextCompat.checkSelfPermission(context, wifiPermission) ==
             PackageManager.PERMISSION_GRANTED
     ) }
+    var cameraGranted by remember { mutableStateOf(
+        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+    ) }
     // 1.0.26: the notification permission is no longer asked on
     // entry. It lives on the requirements page that comes before
     // Send and Receive, so nothing is prompted before the user has
@@ -452,6 +453,8 @@ fun ReceiveScreen(
         checkVpn()
         checkLocationOn()
         wifiGranted = ContextCompat.checkSelfPermission(context, wifiPermission) ==
+            PackageManager.PERMISSION_GRANTED
+        cameraGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
     }
 
@@ -484,10 +487,6 @@ fun ReceiveScreen(
             delay(2000)
         }
     }
-    var cameraGranted by remember { mutableStateOf(
-        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-    ) }
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> cameraGranted = granted }
@@ -1789,10 +1788,11 @@ fun ReceiveScreen(
                             }
                         }
                     }
-                    // The scanner card is just the camera and the
-                    // hint now. No fake QR, no scan line, only the
-                    // corner brackets as the viewfinder.
-                    if (cameraGranted) {
+                    // The camera stays blocked until every
+                    // requirement is met — no scanning before the
+                    // gates are all green. Plain camera, no
+                    // viewfinder overlay on top of it.
+                    if (cameraGranted && wifiOn && !vpnOn && wifiGranted && locationOn) {
                         Card(Modifier.fillMaxWidth()) {
                             Column(
                                 Modifier.padding(16.dp),
@@ -1805,22 +1805,6 @@ fun ReceiveScreen(
                                     QrScannerView(
                                         onCode = { raw -> onQrCode(raw) },
                                         modifier = Modifier.fillMaxSize()
-                                    )
-                                    Box(
-                                        Modifier.size(200.dp).align(Alignment.Center)
-                                            .drawBehind {
-                                                val stroke = 4.dp.toPx()
-                                                val len = 34.dp.toPx()
-                                                val c = Color.White
-                                                drawLine(c, Offset(0f, 0f), Offset(len, 0f), stroke)
-                                                drawLine(c, Offset(0f, 0f), Offset(0f, len), stroke)
-                                                drawLine(c, Offset(size.width - len, 0f), Offset(size.width, 0f), stroke)
-                                                drawLine(c, Offset(size.width, 0f), Offset(size.width, len), stroke)
-                                                drawLine(c, Offset(0f, size.height - len), Offset(0f, size.height), stroke)
-                                                drawLine(c, Offset(0f, size.height), Offset(len, size.height), stroke)
-                                                drawLine(c, Offset(size.width - len, size.height), Offset(size.width, size.height), stroke)
-                                                drawLine(c, Offset(size.width, size.height - len), Offset(size.width, size.height), stroke)
-                                            }
                                     )
                                 }
                                 Text(
