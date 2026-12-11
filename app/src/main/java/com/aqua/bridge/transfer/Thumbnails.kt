@@ -15,6 +15,8 @@ import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import android.util.Size
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -64,7 +66,23 @@ object Thumbnails {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
+    // 2.3.35: at most 2 decodes at once. A fast scroll composes
+    // dozens of rows in a burst, and each one fires a decode
+    // (disk read + image/video/PDF decode). Without a cap they all
+    // run together and the scroll stutters on IO. With the cap the
+    // extras wait, and a row that scrolled off meanwhile is
+    // cancelled while it waits, so it never decodes at all.
+    private val decodeSlots = Semaphore(2)
+
     private fun cacheKey(file: File): String = "${file.absolutePath}:${file.lastModified()}"
+
+    /** The cached thumbnail for [file], or null. Synchronous, no
+     * IO — the rows peek first so a row scrolling back shows its
+     * thumbnail at once instead of waiting out the load delay. */
+    fun peek(file: File): Bitmap? = cache.get(cacheKey(file))
+
+    /** The cached thumbnail for a content URI, or null. */
+    fun peekUri(uri: android.net.Uri): Bitmap? = cache.get("uri:$uri")
 
     /** The thumbnail for [file], or null when it has none (wrong
      * type, or the decode failed). Runs on Dispatchers.IO. */
@@ -72,17 +90,19 @@ object Thumbnails {
         if (!file.isFile || !file.canRead()) return@withContext null
         val key = cacheKey(file)
         cache.get(key)?.let { return@withContext it }
-        val bitmap = try {
-            when (kindFor(file.name)) {
-                Kind.IMAGE -> loadImage(file, sizePx)
-                Kind.VIDEO -> loadVideo(file, sizePx)
-                Kind.PDF -> loadPdf(file, sizePx)
-                Kind.APK -> loadApkIcon(context, file, sizePx)
-                Kind.AUDIO -> loadAudio(file, sizePx)
-                Kind.ARCHIVE, Kind.DOCUMENT, Kind.SPREADSHEET, Kind.PRESENTATION, Kind.OTHER -> null
+        val bitmap = decodeSlots.withPermit {
+            try {
+                when (kindFor(file.name)) {
+                    Kind.IMAGE -> loadImage(file, sizePx)
+                    Kind.VIDEO -> loadVideo(file, sizePx)
+                    Kind.PDF -> loadPdf(file, sizePx)
+                    Kind.APK -> loadApkIcon(context, file, sizePx)
+                    Kind.AUDIO -> loadAudio(file, sizePx)
+                    Kind.ARCHIVE, Kind.DOCUMENT, Kind.SPREADSHEET, Kind.PRESENTATION, Kind.OTHER -> null
+                }
+            } catch (e: Exception) {
+                null
             }
-        } catch (e: Exception) {
-            null
         }
         if (bitmap != null) cache.put(key, bitmap)
         bitmap
@@ -97,16 +117,18 @@ object Thumbnails {
     suspend fun loadUri(context: Context, uri: android.net.Uri, fileName: String, sizePx: Int): Bitmap? = withContext(Dispatchers.IO) {
         val key = "uri:$uri"
         cache.get(key)?.let { return@withContext it }
-        val bitmap = try {
-            when (kindFor(fileName)) {
-                Kind.IMAGE -> loadImageUri(context, uri, sizePx)
-                Kind.VIDEO -> loadVideoUri(context, uri, sizePx)
-                Kind.PDF -> loadPdfUri(context, uri, sizePx)
-                Kind.AUDIO -> loadAudioUri(context, uri, sizePx)
-                Kind.APK, Kind.ARCHIVE, Kind.DOCUMENT, Kind.SPREADSHEET, Kind.PRESENTATION, Kind.OTHER -> null
+        val bitmap = decodeSlots.withPermit {
+            try {
+                when (kindFor(fileName)) {
+                    Kind.IMAGE -> loadImageUri(context, uri, sizePx)
+                    Kind.VIDEO -> loadVideoUri(context, uri, sizePx)
+                    Kind.PDF -> loadPdfUri(context, uri, sizePx)
+                    Kind.AUDIO -> loadAudioUri(context, uri, sizePx)
+                    Kind.APK, Kind.ARCHIVE, Kind.DOCUMENT, Kind.SPREADSHEET, Kind.PRESENTATION, Kind.OTHER -> null
+                }
+            } catch (e: Exception) {
+                null
             }
-        } catch (e: Exception) {
-            null
         }
         if (bitmap != null) cache.put(key, bitmap)
         bitmap

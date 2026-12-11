@@ -114,6 +114,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.common.InputImage
 import androidx.camera.core.ImageProxy
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -279,15 +280,17 @@ fun ReceiveFileCard(
 // running, at most one small file joins it, so the window is
 // 3 small, or 1 big + 1 small, or 1 big alone when the next
 // file is big too.
-// 2.3.34: the window stays 3. When a file hits 100% and is
-// verified, its slot frees at once — its ack flies in the
-// background — so the next download starts without waiting for
-// the finished file to clear. The file being verified and acked
-// does not hold a download slot, so the pipeline can hold up to
-// 5 files at once (3 downloading + up to 2 finishing), but only
-// 3 download at a time.
+// 2.3.35: the window is 5, not 3 — but only 3 max are
+// downloading at once (not 100% yet). The other 2 slots are for
+// files that hit 100% and are checksumming: when a file finishes
+// downloading, it moves to a checksumming slot and frees its
+// downloading slot at once, so the next download starts
+// immediately instead of waiting for the finished file to clear.
+// The pipeline holds up to 5 files at once (3 downloading + up
+// to 2 checksumming), but only 3 ever download at a time.
 const val SMALL_FILE_MAX_BYTES = 16L * 1024 * 1024
-const val PARALLEL_DOWNLOADS = 3
+const val PARALLEL_DOWNLOADS = 5
+const val MAX_DOWNLOADING = 3
 
 // 2.2.54: one file's download outcome, for the parallel batches.
 // Done carries the saved path and size; Failed means all 3
@@ -300,9 +303,12 @@ sealed interface FileOutcome {
 }
 
 // 2.2.54: the next batch of file indices to download together.
-// Small files go up to 3 at a time; a large file goes alone.
-// Skips indices already completed. Returns the batch and the
-// index to resume scanning from after it.
+// Small files go up to 3 at a time (the downloading cap); a large
+// file goes alone. Skips indices already completed. Returns the
+// batch and the index to resume scanning from after it.
+// 2.3.35: the batch is the downloading cap (3), not the whole
+// window (5) — the other 2 window slots are for files at 100%
+// checksumming, which never start a new download.
 fun nextDownloadBatch(
     sizes: List<Long>,
     start: Int,
@@ -313,7 +319,7 @@ fun nextDownloadBatch(
     if (j >= sizes.size) return emptyList<Int>() to j
     if (sizes[j] >= SMALL_FILE_MAX_BYTES) return listOf(j) to j + 1
     val batch = mutableListOf<Int>()
-    while (j < sizes.size && batch.size < PARALLEL_DOWNLOADS) {
+    while (j < sizes.size && batch.size < MAX_DOWNLOADING) {
         if (j in completed) { j++; continue }
         if (sizes[j] >= SMALL_FILE_MAX_BYTES) break
         batch.add(j)
@@ -343,9 +349,10 @@ class ReceiveState {
     val currentFileDownloaded = mutableStateOf(0L)
     val currentFileTotal = mutableStateOf(0L)
     // 2.2.54: the files currently downloading, one entry per
-    // active file (up to 3: 3 small, or 1 big + 1 small). The UI
-    // shows a card per active file, each with its own progress
-    // bar.
+    // active file (up to 5 in the window: 3 downloading, or 1 big
+    // + 1 small downloading plus up to 2 at 100% checksumming).
+    // The UI shows a card per active file, each with its own
+    // progress bar.
     // 2.3.33: a snapshot map keyed by file index, not a list.
     // The old list was read whole (toList) inside the header,
     // so one file's chunk recomposed every card at once — the
@@ -382,10 +389,21 @@ fun ReceiveScreen(
     state: ReceiveState,
     scope: CoroutineScope,
     joiner: DirectNetworkJoiner,
-    p2pClient: P2pClient
+    p2pClient: P2pClient,
+    sendState: SendState
 ) {
     val context = LocalContext.current
     var phase by state.phase
+    // 2.3.35: one direction at a time. While a send is running
+    // (preparing, waiting for a scan, downloading), this phone
+    // cannot start a receive — the radio and the transfer session
+    // are already busy, and a second transfer in the other direction
+    // would fight it for the same link. The scanner below stays
+    // blocked until the send finishes.
+    val sendPhase by sendState.phase
+    val sendBusy = sendPhase == SendPhase.PREPARING ||
+        sendPhase == SendPhase.WAITING ||
+        sendPhase == SendPhase.DOWNLOADING
     // 2.2.52: keep the screen awake while joining, connecting,
     // downloading or verifying, so the phone cannot lock
     // mid-transfer and drop the Wi-Fi link.
@@ -1004,6 +1022,18 @@ fun ReceiveScreen(
                 // (index -> bytes so far); downloadedBytes is the
                 // completed total plus the in-flight sum.
                 val inFlight = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+                // 2.3.35: the window is 5 (3 downloading + 2
+                // checksumming). A file is "downloading" until it
+                // hits 100% and is verified; then it moves to a
+                // checksumming slot and frees its downloading slot
+                // at once, so the next download starts immediately.
+                // downloadOneFile signals the move by sending its
+                // index on this channel; the window loop removes it
+                // from the downloading set when it receives the
+                // signal. The channel is unbounded, so the signal
+                // never blocks a download.
+                val downloadedChannel = Channel<Int>(Channel.UNLIMITED)
+                val downloading = mutableSetOf<Int>()
                 // One file's download: guards, dedup, retries, hash,
                 // ack. Does not touch the shared lists — it returns
                 // the outcome and the caller applies it.
@@ -1092,6 +1122,15 @@ fun ReceiveScreen(
                             }
                             inFlight.remove(index)
                             activeDownloads.remove(index)
+                            // 2.3.35: the file hit 100% and is
+                            // verified — it moves to a checksumming
+                            // slot now, freeing its downloading slot
+                            // at once so the next download starts
+                            // immediately instead of waiting for the
+                            // ack. The window loop removes it from
+                            // the downloading set when it receives
+                            // this signal.
+                            downloadedChannel.trySend(index)
                             // 2.3.33: ack in the background. The file
                             // is verified and its slot frees now,
                             // instead of after the ack round trip, so
@@ -1155,7 +1194,7 @@ fun ReceiveScreen(
                     }
                 }
                 // 2.2.64: sliding window, not batches. Up to 3 files
-                // download at once; the moment one finishes, the
+                // download at once; the moment one hits 100%, the
                 // next starts in its place. Before this, a batch
                 // of 3 waited for its slowest file before the next
                 // batch started, so fast files' slots sat idle while
@@ -1164,10 +1203,12 @@ fun ReceiveScreen(
                 // at most one small file joins it, so the window is
                 // 3 small, or 1 big + 1 small, or 1 big alone when
                 // the next file is big too.
-                // 2.3.34: the window stays 3. A file that hits 100%
-                // and is verified frees its slot at once (its ack
-                // flies in the background), so the next download
-                // starts while the finished file is still clearing.
+                // 2.3.35: the window is 5 (3 downloading + 2
+                // checksumming). A file that hits 100% moves to a
+                // checksumming slot and frees its downloading slot
+                // at once, so the next download starts while the
+                // finished file is still clearing. Only 3 ever
+                // download at a time.
                 val pending = ArrayDeque<Int>()
                 for (i in manifest.files.indices) {
                     if (i !in completedIndices) pending.addLast(i)
@@ -1210,30 +1251,43 @@ fun ReceiveScreen(
                         break
                     }
                     // Fill free slots. A large file only starts
-                    // when no other large file is running, so it
+                    // when no other large file is downloading, so it
                     // may run alongside one small file but never
                     // alongside another large file. If the next
-                    // file is large and one is already running,
+                    // file is large and one is already downloading,
                     // wait — do not put a second large file in
-                    // the window. A small file joins when a slot
-                    // is free, but when a large file is running
-                    // the window caps at 2 total (1 big + 1
-                    // small), so the big stream keeps most of
-                    // the link and the small file still finishes
-                    // fast instead of splitting the remainder
-                    // three ways.
-                    while (running.size < PARALLEL_DOWNLOADS && pending.isNotEmpty()) {
+                    // the window. A small file joins when a
+                    // downloading slot is free, but when a large
+                    // file is downloading the window caps at 2
+                    // downloading total (1 big + 1 small), so the
+                    // big stream keeps most of the link and the
+                    // small file still finishes fast instead of
+                    // splitting the remainder three ways.
+                    // 2.3.35: the window is 5 (3 downloading + 2
+                    // checksumming). A slot frees when a file hits
+                    // 100% and moves to checksumming, not when its
+                    // ack lands — so the fill is gated on the
+                    // downloading set alone. The total stays around
+                    // 5 because only 3 download at once and a
+                    // checksumming file clears in an ack round trip;
+                    // the window never waits for a checksumming file
+                    // to clear before starting the next download.
+                    // The big-file rules read the downloading set
+                    // too: a checksumming file uses no bandwidth.
+                    while (downloading.size < MAX_DOWNLOADING && pending.isNotEmpty()) {
                         val next = pending.first()
-                        val bigRunning = running.keys.any { manifest.files[it].size >= SMALL_FILE_MAX_BYTES }
+                        val bigDownloading = downloading.any { manifest.files[it].size >= SMALL_FILE_MAX_BYTES }
                         if (manifest.files[next].size >= SMALL_FILE_MAX_BYTES) {
-                            if (!bigRunning) {
+                            if (!bigDownloading) {
                                 pending.removeFirst()
+                                downloading.add(next)
                                 running[next] = async { downloadOneFile(next, manifest.files[next]) }
                             }
                             break
                         }
-                        if (bigRunning && running.size >= 2) break
+                        if (bigDownloading && downloading.size >= 2) break
                         pending.removeFirst()
+                        downloading.add(next)
                         running[next] = async { downloadOneFile(next, manifest.files[next]) }
                     }
                     if (running.isEmpty()) break
@@ -1249,24 +1303,36 @@ fun ReceiveScreen(
                         currentFileTotal = first.size
                         currentFileDownloaded = inFlight[firstIdx] ?: 0L
                     }
-                    // Wait for the first download to finish, apply
-                    // it, then loop around to fill the freed slot.
-                    val (finishedIndex, outcome) = select<Pair<Int, FileOutcome>> {
+                    // Wait for the next thing to happen: either a
+                    // download finishes outright (its Deferred
+                    // completes — apply it, then loop around to
+                    // fill the freed slot), or a file hits 100%
+                    // and moves to checksumming (its downloading
+                    // slot frees at once, so a new download can
+                    // start even though the finished file is still
+                    // in the window until its ack lands).
+                    select<Unit> {
                         for ((index, deferred) in running) {
-                            deferred.onAwait { result -> index to result }
+                            deferred.onAwait { result ->
+                                running.remove(index)
+                                downloading.remove(index)
+                                if (!applyOutcome(index, result)) {
+                                    // All 3 attempts failed for a
+                                    // file: the connection is gone,
+                                    // not the file. Cancel the rest
+                                    // and offer to pair again and
+                                    // resume, instead of failing the
+                                    // whole transfer.
+                                    for ((_, d) in running) d.cancel()
+                                    disconnectedMidway = true
+                                }
+                            }
+                        }
+                        downloadedChannel.onReceive { index ->
+                            downloading.remove(index)
                         }
                     }
-                    running.remove(finishedIndex)
-                    if (!applyOutcome(finishedIndex, outcome)) {
-                        // All 3 attempts failed for a file: the
-                        // connection is gone, not the file. Cancel
-                        // the rest and offer to pair again and
-                        // resume, instead of failing the whole
-                        // transfer.
-                        for ((_, deferred) in running) deferred.cancel()
-                        disconnectedMidway = true
-                        break
-                    }
+                    if (disconnectedMidway) break
                     downloadedBytes = totalDownloaded.get() + inFlight.values.sum()
                 }
                 // If the loop broke on cancel or a dead keep-alive,
@@ -1425,6 +1491,14 @@ fun ReceiveScreen(
     }
 
     fun onQrCode(raw: String) {
+        // 2.3.35: one direction at a time. A scan while a send is
+        // running is refused — the radio and the transfer session
+        // are already busy. The scanner card below is blocked too;
+        // this is the safety net in case a code still arrives.
+        if (sendBusy) {
+            error = "A send is already running — finish it before receiving."
+            return
+        }
         val desc = TransferDescriptor.fromQrPayload(raw)
         if (desc == null) {
             error = "That QR code is not a Bridge transfer. Scan the sender's QR again."
@@ -1707,10 +1781,11 @@ fun ReceiveScreen(
                         }
                     }
                     // 2.2.54: one card per file currently downloading
-                    // (up to 3 at a time: 3 small, or 1 big + 1
-                    // small), each with its own progress bar. Falls
-                    // back to the single current-file card when the
-                    // active map is empty.
+                    // (up to 5 in the window: 3 downloading, or 1
+                    // big + 1 small downloading plus up to 2 at
+                    // 100% checksumming), each with its own progress
+                    // bar. Falls back to the single current-file
+                    // card when the active map is empty.
                     // 2.3.33: each card is its own composable
                     // (ReceiveFileCard) reading only its own key
                     // from the snapshot map. Before this the header
@@ -1921,8 +1996,12 @@ fun ReceiveScreen(
                     // keeps its shape instead of collapsing to just
                     // the requirements and the folder card. The
                     // camera only runs when every requirement is
-                    // met; until then the box shows a camera-off
-                    // placeholder. Plain camera, no overlay on it.
+                    // met and no send is running; until then the box
+                    // shows a camera-off placeholder. Plain camera,
+                    // no overlay on it.
+                    // 2.3.35: one direction at a time — a send
+                    // running blocks the scanner the same way a
+                    // missing requirement does.
                     Card(Modifier.fillMaxWidth()) {
                         Column(
                             Modifier.padding(16.dp),
@@ -1932,12 +2011,12 @@ fun ReceiveScreen(
                                 Modifier.fillMaxWidth().height(320.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .then(
-                                        if (gatesBlocked) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        if (gatesBlocked || sendBusy) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                         else Modifier
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (!gatesBlocked) {
+                                if (!gatesBlocked && !sendBusy) {
                                     QrScannerView(
                                         onCode = { raw -> onQrCode(raw) },
                                         modifier = Modifier.fillMaxSize()
@@ -1955,7 +2034,8 @@ fun ReceiveScreen(
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Text(
-                                            "Fix the items above to start scanning.",
+                                            if (sendBusy) "A send is already running — finish it before receiving."
+                                            else "Fix the items above to start scanning.",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.Center
@@ -1963,7 +2043,7 @@ fun ReceiveScreen(
                                     }
                                 }
                             }
-                            if (!gatesBlocked) {
+                            if (!gatesBlocked && !sendBusy) {
                                 Text(
                                     "Point the camera at the sender's QR code.",
                                     style = MaterialTheme.typography.bodySmall,

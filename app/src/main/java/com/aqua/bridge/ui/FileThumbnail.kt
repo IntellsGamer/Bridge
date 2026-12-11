@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aqua.bridge.transfer.Thumbnails
 import java.io.File
+import kotlinx.coroutines.delay
 
 /**
  * 2.2.15: the thumbnail for one file row on the Send and Receive
@@ -67,9 +68,19 @@ fun FileThumbnail(
 ) {
     val context = LocalContext.current
     val sizePx = with(LocalDensity.current) { size.toPx().toInt() }
-    var bitmap by remember(file) { mutableStateOf<Bitmap?>(null) }
+    // 2.3.35: peek the cache first, so a row scrolling back shows
+    // its thumbnail at once. A cache miss waits 120 ms before it
+    // loads — a fast scroll composes and disposes rows in
+    // milliseconds, so the delay means rows that only flash past
+    // never start a decode at all, and the scroll stays smooth.
+    // The effect is cancelled when the row leaves the screen, so a
+    // load that waited out the delay but never got seen is dropped.
+    var bitmap by remember(file) { mutableStateOf(file?.let { Thumbnails.peek(it) }) }
     LaunchedEffect(file, sizePx) {
-        bitmap = if (file != null) Thumbnails.load(context, file, sizePx) else null
+        if (bitmap == null && file != null) {
+            delay(120)
+            bitmap = Thumbnails.load(context, file, sizePx)
+        }
     }
     val kind = file?.let { Thumbnails.kindFor(it.name) } ?: Thumbnails.Kind.OTHER
     FileThumbnailContent(bitmap, kind, size, modifier)
@@ -89,9 +100,15 @@ fun FileThumbnailUri(
 ) {
     val context = LocalContext.current
     val sizePx = with(LocalDensity.current) { size.toPx().toInt() }
-    var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    // 2.3.35: same cache peek + 120 ms settle delay as
+    // FileThumbnail, so a fast scroll never starts a decode for a
+    // row that only flashes past.
+    var bitmap by remember(uri) { mutableStateOf(uri?.let { Thumbnails.peekUri(it) }) }
     LaunchedEffect(uri, sizePx) {
-        bitmap = if (uri != null) Thumbnails.loadUri(context, uri, fileName, sizePx) else null
+        if (bitmap == null && uri != null) {
+            delay(120)
+            bitmap = Thumbnails.loadUri(context, uri, fileName, sizePx)
+        }
     }
     FileThumbnailContent(bitmap, Thumbnails.kindFor(fileName), size, modifier)
 }
@@ -197,8 +214,21 @@ fun TransferThumbnail(
 ) {
     val context = LocalContext.current
     val sizePx = with(LocalDensity.current) { size.toPx().toInt() }
-    var bitmap by remember(path) { mutableStateOf<Bitmap?>(null) }
+    // 2.3.35: same cache peek + 120 ms settle delay as the file
+    // rows, so a fast scroll through History never starts a decode
+    // for a row that only flashes past.
+    var bitmap by remember(path) {
+        mutableStateOf(
+            when {
+                path.isBlank() -> null
+                path.startsWith("content://") -> Thumbnails.peekUri(Uri.parse(path))
+                else -> Thumbnails.peek(File(path))
+            }
+        )
+    }
     LaunchedEffect(path, sizePx) {
+        if (bitmap != null) return@LaunchedEffect
+        delay(120)
         bitmap = when {
             path.isBlank() -> null
             path.startsWith("content://") -> {

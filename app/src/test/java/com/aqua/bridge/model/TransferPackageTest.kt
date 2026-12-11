@@ -17,6 +17,7 @@ import com.aqua.bridge.transfer.TransferServer
 import com.aqua.bridge.transfer.isPathInside
 import com.aqua.bridge.transfer.sanitizeFolderName
 import com.aqua.bridge.transfer.uniqueDestination
+import com.aqua.bridge.ui.MAX_DOWNLOADING
 import com.aqua.bridge.ui.PARALLEL_DOWNLOADS
 import com.aqua.bridge.ui.SMALL_FILE_MAX_BYTES
 import com.aqua.bridge.ui.nextDownloadBatch
@@ -319,13 +320,17 @@ class TransferPackageTest {
     }
 
     // 2.2.54: parallel downloads — small files batch up to 3 at a
-    // time, a large file goes alone, completed files are skipped.
+    // time (the downloading cap), a large file goes alone,
+    // completed files are skipped.
+    // 2.3.35: the window is 5 (3 downloading + 2 checksumming);
+    // the batch is the downloading cap, 3.
     @Test fun nextDownloadBatchGroupsThreeSmallFiles() {
         val sizes = listOf(1_000L, 2_000L, 3_000L, 4_000L, 5_000L)
         val (batch, next) = nextDownloadBatch(sizes, 0, emptySet())
         assertEquals(listOf(0, 1, 2), batch)
         assertEquals(3, next)
-        assertEquals(PARALLEL_DOWNLOADS, 3)
+        assertEquals(MAX_DOWNLOADING, 3)
+        assertEquals(PARALLEL_DOWNLOADS, 5)
     }
 
     @Test fun nextDownloadBatchStopsBeforeLargeFile() {

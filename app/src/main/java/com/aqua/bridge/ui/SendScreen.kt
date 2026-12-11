@@ -224,9 +224,9 @@ class SendState {
     val currentIndex = mutableStateOf(-1)
     val currentSent = mutableStateOf(0L)
     // 2.2.54: bytes sent per file index, for the multi-card UI —
-    // one card per file currently downloading (up to 3 at a time
-    // for small files). Only indices with bytes in flight are in
-    // the map.
+    // one card per file currently sending (up to 5 at a time: 3
+    // downloading plus up to 2 at 100% awaiting ack). Only indices
+    // with bytes in flight are in the map.
     // 2.3.33: a snapshot map, not a whole-map state. The server
     // emits a fresh map on every chunk, and a whole-map state
     // invalidates every card that read it — with 800 files that
@@ -378,11 +378,23 @@ fun SendScreen(
     state: SendState,
     scope: CoroutineScope,
     hotspotManager: LocalHotspotManager,
-    p2pManager: WifiDirectManager
+    p2pManager: WifiDirectManager,
+    receiveState: ReceiveState
 ) {
     val context = LocalContext.current
     var skipped by state.skipped
     var phase by state.phase
+    // 2.3.35: one direction at a time. While a receive is running
+    // (joining, connecting, downloading, verifying), this phone
+    // cannot start a send — the radio and the transfer session are
+    // already busy, and a second transfer in the other direction
+    // would fight it for the same link. The buttons below are
+    // disabled until the receive finishes.
+    val receivePhase by receiveState.phase
+    val receiveBusy = receivePhase == ReceivePhase.JOINING ||
+        receivePhase == ReceivePhase.CONNECTING ||
+        receivePhase == ReceivePhase.DOWNLOADING ||
+        receivePhase == ReceivePhase.VERIFYING
     // 2.2.52: keep the screen awake while a transfer is being
     // prepared, the QR is up, or files are sending, so the phone
     // cannot lock mid-transfer and drop the Wi-Fi link.
@@ -2261,14 +2273,25 @@ fun SendScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { startTransfer() },
-                    enabled = selected.isNotEmpty(),
+                    enabled = selected.isNotEmpty() && !receiveBusy,
                     modifier = Modifier.weight(1f)
                 ) { Text("Show QR to send") }
                 OutlinedButton(
                     onClick = { startTransfer(windows = true) },
-                    enabled = selected.isNotEmpty(),
+                    enabled = selected.isNotEmpty() && !receiveBusy,
                     modifier = Modifier.weight(1f)
                 ) { Text("Share to Windows") }
+            }
+            // 2.3.35: one direction at a time. While a receive is
+            // running the send buttons above are disabled; this
+            // line says why, so it does not read as a broken
+            // button.
+            if (receiveBusy) {
+                Text(
+                    "A receive is already running — finish it before sending.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         // 1.0.15: Send more sits in the bottom bar too, like Show QR.

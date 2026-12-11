@@ -275,14 +275,16 @@ class MainActivity : ComponentActivity() {
                             state = sendState,
                             scope = sendScope,
                             hotspotManager = sendHotspotManager,
-                            p2pManager = sendP2pManager
+                            p2pManager = sendP2pManager,
+                            receiveState = receiveState
                         )
                         1 -> ReceiveScreen(
                             Modifier.padding(inner),
                             state = receiveState,
                             scope = receiveScope,
                             joiner = receiveJoiner,
-                            p2pClient = receiveP2pClient
+                            p2pClient = receiveP2pClient,
+                            sendState = sendState
                         )
                         else -> YouScreen(
                             Modifier.padding(inner),
