@@ -591,7 +591,12 @@ class TransferServer(
                     // the receiver acks files without downloading
                     // them, so without this the sender never
                     // leaves WAITING until a real download starts.
-                    if (_state.value == State.WAITING) {
+                    // Also flips DISCONNECTED back: a receiver
+                    // that pairs again after a drop fetches the
+                    // manifest first, and that is the reconnect,
+                    // so the sender leaves the lost-connection
+                    // dialog behind instead of staying on it.
+                    if (_state.value == State.WAITING || _state.value == State.DISCONNECTED) {
                         _state.value = State.DOWNLOADING
                     }
                     val manifest = PackageManifest(
