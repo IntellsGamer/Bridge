@@ -1098,12 +1098,39 @@ fun ReceiveScreen(
                     if (i !in completedIndices) pending.addLast(i)
                 }
                 val running = mutableMapOf<Int, Deferred<FileOutcome>>()
+                // 2.3.26: re-join attempts for a lost direct network.
+                // The keep-alive check below used to abort the whole
+                // transfer the moment two pings failed, but a dropped
+                // hotspot is recoverable — the file retry already
+                // re-joins it, and the keep-alive was killing the
+                // transfer before any retry got the chance. A re-join
+                // here only happens when the network itself is gone;
+                // a dead sender (network fine, no answer) still
+                // aborts at once, and a failed re-join aborts too,
+                // so this cannot spin forever.
+                var rejoinTries = 0
                 while (pending.isNotEmpty() || running.isNotEmpty()) {
                     if (downloadCancelled.get()) break
                     // 2.2.0: keep-alive. Two missed pings means the
                     // sender is gone; stop here and offer to pair
                     // again, instead of burning 3 attempts per file.
+                    // 2.3.26: but first, if the direct network itself
+                    // is gone, re-join the hotspot and keep going —
+                    // the sender is still alive, only the link broke.
                     if (keepAliveFailures.get() >= 2) {
+                        if (rejoinTries < 3 && directGone() && workingDesc.ssid != null && workingDesc.hotspotPass != null) {
+                            rejoinTries++
+                            val rejoined = try {
+                                joiner.join(workingDesc.ssid!!, workingDesc.hotspotPass!!, 30_000)
+                                true
+                            } catch (_: Exception) {
+                                false
+                            }
+                            if (rejoined) {
+                                keepAliveFailures.set(0)
+                                continue
+                            }
+                        }
                         disconnectedMidway = true
                         break
                     }
