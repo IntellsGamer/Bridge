@@ -161,7 +161,7 @@ fun SettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 4.dp, top = 12.dp, end = 20.dp),
+                .padding(start = 4.dp, top = 12.dp, end = 20.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBackClick) {
@@ -385,7 +385,7 @@ fun SettingsScreen(
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(32.dp))
         } // inner content Column (20dp)
     }
     }

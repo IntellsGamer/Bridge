@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.foundation.rememberScrollState
@@ -77,6 +78,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -1707,6 +1709,10 @@ fun ReceiveScreen(
             // 1.0.15: the scanner page scrolls. 1.0.17: DONE no
             // longer lives here; the transfer screen above is the
             // finished screen too, so the list is not shown twice.
+            // The gates are blocked until every requirement is met.
+            // Defined here, outside the SCANNING block, so the
+            // "Can't scan?" card below can read it too.
+            val gatesBlocked = !cameraGranted || !wifiOn || vpnOn || !locationOn || !wifiGranted
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1738,7 +1744,6 @@ fun ReceiveScreen(
                     // The gates live in their own section before the
                     // scanner, with the fix right there, instead of
                     // rows crammed inside the scanner card.
-                    val gatesBlocked = !cameraGranted || !wifiOn || vpnOn || !locationOn || !wifiGranted
                     if (gatesBlocked) {
                         Text("Before you scan", style = MaterialTheme.typography.titleMedium)
                         Card(Modifier.fillMaxWidth()) {
@@ -1788,25 +1793,53 @@ fun ReceiveScreen(
                             }
                         }
                     }
-                    // The camera stays blocked until every
-                    // requirement is met — no scanning before the
-                    // gates are all green. Plain camera, no
-                    // viewfinder overlay on top of it.
-                    if (cameraGranted && wifiOn && !vpnOn && wifiGranted && locationOn) {
-                        Card(Modifier.fillMaxWidth()) {
-                            Column(
-                                Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    // The scanner card is always there, so the page
+                    // keeps its shape instead of collapsing to just
+                    // the requirements and the folder card. The
+                    // camera only runs when every requirement is
+                    // met; until then the box shows a camera-off
+                    // placeholder. Plain camera, no overlay on it.
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(
+                            Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth().height(320.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .then(
+                                        if (gatesBlocked) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        else Modifier
+                                    ),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    Modifier.fillMaxWidth().height(320.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                ) {
+                                if (!gatesBlocked) {
                                     QrScannerView(
                                         onCode = { raw -> onQrCode(raw) },
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                } else {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.padding(24.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.VideocamOff,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(48.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            "Fix the items above to start scanning.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
+                            }
+                            if (!gatesBlocked) {
                                 Text(
                                     "Point the camera at the sender's QR code.",
                                     style = MaterialTheme.typography.bodySmall,
@@ -1850,18 +1883,23 @@ fun ReceiveScreen(
                 // 2.2.13: no hint line. The title "Can't scan?"
                 // already states the condition, so "If the QR won't
                 // scan, use Bluetooth." just repeated it.
-                Card(Modifier.fillMaxWidth()) {
-                    Column(
-                        Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("Can't scan?", style = MaterialTheme.typography.titleMedium)
-                        OutlinedButton(
-                            onClick = { btScanRequest++ },
-                            enabled = !btConnecting && phase == ReceivePhase.SCANNING
-                        ) { Text(if (btConnecting) "Connecting…" else "Bluetooth") }
-                        btStatus?.let {
-                            Text(it, style = MaterialTheme.typography.bodyMedium)
+                // 2.3.14: hidden until every requirement is met —
+                // the Bluetooth fallback needs the same gates as the
+                // camera, so it stays off while the page is blocked.
+                if (!gatesBlocked) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(
+                            Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Can't scan?", style = MaterialTheme.typography.titleMedium)
+                            OutlinedButton(
+                                onClick = { btScanRequest++ },
+                                enabled = !btConnecting && phase == ReceivePhase.SCANNING
+                            ) { Text(if (btConnecting) "Connecting…" else "Bluetooth") }
+                            btStatus?.let {
+                                Text(it, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
