@@ -89,18 +89,27 @@ class TransferService : Service() {
     // which there is no public API. Released in onDestroy.
     private var wifiLock: WifiManager.WifiLock? = null
 
+    @Suppress("DEPRECATION")
     private fun acquireWifiLock() {
         if (wifiLock?.isHeld == true) return
         try {
             val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-            wifiLock = wifi.createWifiLock(
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Bridge:transfer"
-            ).apply {
+            // 2.3.32: WIFI_MODE_FULL_LOW_LATENCY was added in API 29,
+            // so below that it does not exist. Fall back to
+            // WIFI_MODE_FULL_HIGH_PERF, the pre-29 high-performance
+            // mode. (On API 34+ high-perf is auto-replaced by
+            // low-latency, so this branch only ever runs on 26-28.)
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wifi.createWifiLock(mode, "Bridge:transfer").apply {
                 setReferenceCounted(false)
                 acquire()
             }
         } catch (_: Exception) {
-            // Some devices do not support low-latency mode; the
+            // Some devices do not support the requested mode; the
             // transfer works without the lock, just possibly slower.
             wifiLock = null
         }
