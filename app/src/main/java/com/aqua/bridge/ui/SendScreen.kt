@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -244,6 +245,9 @@ class SendState {
     val disconnected = mutableStateOf(false)
     val showDisconnectDialog = mutableStateOf(false)
     val showQrAgain = mutableStateOf(false)
+    // 2.3.24: the "Which transfer to use?" help dialog, opened
+    // from the small ? next to Transfer.
+    val showTransferHelp = mutableStateOf(false)
     val switchingToP2p = mutableStateOf(false)
     val switchingToHotspot = mutableStateOf(false)
     // 2.2.52: the current P2P group's operating frequency in MHz
@@ -427,6 +431,7 @@ fun SendScreen(
     var disconnected by state.disconnected
     var showDisconnectDialog by state.showDisconnectDialog
     var showQrAgain by state.showQrAgain
+    var showTransferHelp by state.showTransferHelp
     // 2.0.0: true while the sender is switching from the hotspot to
     // a Wi-Fi Direct group, so the "Try Wi-Fi Direct" button cannot
     // be tapped twice and start two groups.
@@ -2095,6 +2100,21 @@ fun SendScreen(
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyMedium
                 )
+                // 2.3.24: small help icon. Opens "Which transfer
+                // to use?" — Wi-Fi Direct when the other phone
+                // supports 5 GHz, Hotspot when it does not or is
+                // a different or older model.
+                IconButton(
+                    onClick = { showTransferHelp = true },
+                    modifier = Modifier.size(24.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.HelpOutline,
+                        contentDescription = "Which transfer to use?",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
                 TextButton(onClick = {
                     defaultMode = DirectMode.AUTO
                     saveDefaultTransferMode(context, DirectMode.AUTO)
@@ -2576,6 +2596,32 @@ fun SendScreen(
     }
 
     // 1.0.9: a disconnect does not bounce back to the picker. It
+    // 2.3.24: "Which transfer to use?" help, opened from the
+    // small ? next to Transfer.
+    if (showTransferHelp) {
+        Dialog(onDismissRequest = { showTransferHelp = false }) {
+            Card {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Which transfer to use?", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Wi-Fi Direct — use this if the other phone supports 5 GHz. It's worth trying: on 5 GHz it's the fastest, up to 14 MB/s.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        "Hotspot — use this if the other phone doesn't support 5 GHz, or it's a different or older model. Hotspot can be faster in that case.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { showTransferHelp = false }) { Text("Got it") }
+                    }
+                }
+            }
+        }
+    }
+
     // pops up here, with Pair again to resume or Cancel to stop.
     if (showDisconnectDialog && disconnected) {
         Dialog(onDismissRequest = { showDisconnectDialog = false }) {
