@@ -318,14 +318,15 @@ class TransferPackageTest {
         assertEquals(100L, d.totalBytes)
     }
 
-    // 2.2.54: parallel downloads — small files batch up to 3 at a
+    // 2.2.54: parallel downloads — small files batch up to 2 at a
     // time, a large file goes alone, completed files are skipped.
-    @Test fun nextDownloadBatchGroupsThreeSmallFiles() {
+    // 2.3.15: the window is 2 files (1 big + 1 small), never 2 big.
+    @Test fun nextDownloadBatchGroupsTwoSmallFiles() {
         val sizes = listOf(1_000L, 2_000L, 3_000L, 4_000L, 5_000L)
         val (batch, next) = nextDownloadBatch(sizes, 0, emptySet())
-        assertEquals(listOf(0, 1, 2), batch)
-        assertEquals(3, next)
-        assertEquals(PARALLEL_DOWNLOADS, 3)
+        assertEquals(listOf(0, 1), batch)
+        assertEquals(2, next)
+        assertEquals(PARALLEL_DOWNLOADS, 2)
     }
 
     @Test fun nextDownloadBatchStopsBeforeLargeFile() {
