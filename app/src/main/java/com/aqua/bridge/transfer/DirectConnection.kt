@@ -21,6 +21,7 @@ import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -41,7 +42,7 @@ import kotlin.coroutines.resumeWithException
  *    passphrase. Its IP is read live from the network interfaces, usually
  *    192.168.43.1, never assumed blindly.
  *  - [DirectMode.P2P]: WifiP2pManager.createGroup() (Wi-Fi Direct). The
- *    group owner exposes a WPA2 network (SSID "DIRECT-BRIDGE-..", group
+ *    group owner exposes a WPA2 network (SSID "BRIDGE-..", group
  *    passphrase). Its IP is read live, usually 192.168.49.1. The receiver
  *    joins it as an ordinary Wi-Fi network, so no device address or WPS
  *    exchange is needed.
@@ -202,15 +203,23 @@ fun supports5GHzP2p(context: Context): Boolean {
     return !loadNo5GHz(context)
 }
 
-// 2.3.25: the Wi-Fi Direct group name. "DIRECT-BRIDGE-Model":
-// fixed per phone, no random letters. The receiver joins the exact
-// network from the QR, so the name does not need to be unique —
-// and a fixed name is clearer than a random one. The model is in
-// the name so the receiver sees which phone is sending. Trimmed
-// so the whole SSID stays within the 32-byte limit.
-fun p2pGroupName(): String {
-    val prefix = "DIRECT-BRIDGE-"
-    var name = Build.MODEL
+// 2.3.27: the Wi-Fi Direct group name. "BRIDGE-DeviceName":
+// fixed per phone, no random letters, no DIRECT- prefix. The
+// receiver joins the exact network from the QR, so the name does
+// not need to be unique or carry the DIRECT- convention. The tail
+// is this phone's device name (the name in Settings), falling back
+// to the model when no name is set. Trimmed so the whole SSID
+// stays within the 32-byte limit.
+fun p2pGroupName(context: Context): String {
+    val deviceName = try {
+        Settings.Global.getString(
+            context.contentResolver, Settings.Global.DEVICE_NAME
+        )
+    } catch (_: Throwable) {
+        null
+    }?.trim().takeIf { !it.isNullOrBlank() } ?: Build.MODEL
+    val prefix = "BRIDGE-"
+    var name = deviceName
     while ((prefix + name).toByteArray(Charsets.UTF_8).size > 32 && name.isNotEmpty()) {
         name = name.dropLast(1)
     }
@@ -539,15 +548,15 @@ class WifiDirectManager(context: Context) {
         // "network name should be non empty" (only the no-arg
         // createGroup generates them). The passphrase is random
         // each time; the name is fixed (see p2pGroupName).
-        // 2.3.25: the name is now "DIRECT-BRIDGE-Model", so the
-        // receiver sees which phone model is sending.
+        // 2.3.27: the name is now "BRIDGE-DeviceName", so the
+        // receiver sees which phone is sending.
         val secureRandom = java.security.SecureRandom()
         fun randomAlphanumeric(n: Int): String {
             val chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
             return (1..n).map { chars[secureRandom.nextInt(chars.length)] }.joinToString("")
         }
         val groupConfig = WifiP2pConfig.Builder()
-            .setNetworkName(p2pGroupName())
+            .setNetworkName(p2pGroupName(appContext))
             .setPassphrase(randomAlphanumeric(16))
             .apply {
                 // setGroupOperatingFrequency is API 29+; older devices
