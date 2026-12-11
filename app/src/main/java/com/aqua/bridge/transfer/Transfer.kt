@@ -583,6 +583,17 @@ class TransferServer(
             }
             when (path) {
                 "/manifest" -> {
+                    // The receiver has connected and is starting
+                    // the transfer. Move to DOWNLOADING now, so
+                    // the sender shows the transfer page at once
+                    // instead of sitting on the QR page until the
+                    // first file actually streams. During dedup
+                    // the receiver acks files without downloading
+                    // them, so without this the sender never
+                    // leaves WAITING until a real download starts.
+                    if (_state.value == State.WAITING) {
+                        _state.value = State.DOWNLOADING
+                    }
                     val manifest = PackageManifest(
                         files.map {
                             ManifestEntry(it.relativePath, it.size, it.xxhash ?: "")
@@ -602,11 +613,18 @@ class TransferServer(
                     // its card can go away now and its bytes move
                     // to the completed count. A file the receiver
                     // deduped (never streamed) is not in the map,
-                    // so it moves nothing — its bytes were never
-                    // sent, and the overall count must not gain
-                    // them.
+                    // so it moves its full size instead — the
+                    // receiver already has it, so it counts as
+                    // done. Without this the sender sits at 0-1%
+                    // while the receiver is at 51% after dedup,
+                    // because the deduped bytes were never sent.
                     synchronized(progressLock) {
-                        sentByIndex.remove(index)?.let { completedBytesByIndex[index] = it }
+                        val streamed = sentByIndex.remove(index)
+                        if (streamed != null) {
+                            completedBytesByIndex[index] = streamed
+                        } else {
+                            files.getOrNull(index)?.let { completedBytesByIndex[index] = it.size }
+                        }
                     }
                     _sentBytes.value = totalSentBytes()
                     _sentByIndexFlow.value = synchronized(progressLock) { sentByIndex.toMap() }
