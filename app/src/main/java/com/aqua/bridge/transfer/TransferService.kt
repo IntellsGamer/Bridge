@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -81,9 +82,43 @@ class TransferService : Service() {
     private var lastUpdateMs = 0L
     private var running = false
 
+    // 2.3.28: a low-latency Wi-Fi lock, held for the whole
+    // transfer. It keeps the radio awake and Wi-Fi power save
+    // off while files move — the closest an app can get to
+    // disabling Wi-Fi Direct's group-owner power save, for
+    // which there is no public API. Released in onDestroy.
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        try {
+            val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+            wifiLock = wifi.createWifiLock(
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Bridge:transfer"
+            ).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+            // Some devices do not support low-latency mode; the
+            // transfer works without the lock, just possibly slower.
+            wifiLock = null
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        } finally {
+            wifiLock = null
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        releaseWifiLock()
         running = false
         isRunning = false
         super.onDestroy()
@@ -100,6 +135,7 @@ class TransferService : Service() {
                     totalBytes = 0L
                     currentName = ""
                     lastUpdateMs = System.currentTimeMillis()
+                    acquireWifiLock()
                     startForeground(NOTIF_ID, buildNotification())
                 } else {
                     // Already foreground (a resume): just refresh the
