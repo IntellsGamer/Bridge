@@ -41,7 +41,7 @@ import kotlin.coroutines.resumeWithException
  *    passphrase. Its IP is read live from the network interfaces, usually
  *    192.168.43.1, never assumed blindly.
  *  - [DirectMode.P2P]: WifiP2pManager.createGroup() (Wi-Fi Direct). The
- *    group owner exposes a WPA2 network (SSID "DIRECT-..", group
+ *    group owner exposes a WPA2 network (SSID "DIRECT-BRIDGE-..", group
  *    passphrase). Its IP is read live, usually 192.168.49.1. The receiver
  *    joins it as an ordinary Wi-Fi network, so no device address or WPS
  *    exchange is needed.
@@ -200,6 +200,21 @@ fun supports5GHzP2p(context: Context): Boolean {
         }
     }
     return !loadNo5GHz(context)
+}
+
+// 2.3.25: the Wi-Fi Direct group name. "DIRECT-BRIDGE-Model":
+// fixed per phone, no random letters. The receiver joins the exact
+// network from the QR, so the name does not need to be unique —
+// and a fixed name is clearer than a random one. The model is in
+// the name so the receiver sees which phone is sending. Trimmed
+// so the whole SSID stays within the 32-byte limit.
+fun p2pGroupName(): String {
+    val prefix = "DIRECT-BRIDGE-"
+    var name = Build.MODEL
+    while ((prefix + name).toByteArray(Charsets.UTF_8).size > 32 && name.isNotEmpty()) {
+        name = name.dropLast(1)
+    }
+    return prefix + name
 }
 
 data class DirectNetworkInfo(
@@ -522,16 +537,17 @@ class WifiDirectManager(context: Context) {
         // 2.2.51: the createGroup config needs an explicit network
         // name and passphrase — a config with nulls fails with
         // "network name should be non empty" (only the no-arg
-        // createGroup generates them). Random each time, like the
-        // framework used to do: "DIRECT-xy-Bridge" + a 16-char
-        // passphrase.
+        // createGroup generates them). The passphrase is random
+        // each time; the name is fixed (see p2pGroupName).
+        // 2.3.25: the name is now "DIRECT-BRIDGE-Model", so the
+        // receiver sees which phone model is sending.
         val secureRandom = java.security.SecureRandom()
         fun randomAlphanumeric(n: Int): String {
             val chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
             return (1..n).map { chars[secureRandom.nextInt(chars.length)] }.joinToString("")
         }
         val groupConfig = WifiP2pConfig.Builder()
-            .setNetworkName("DIRECT-" + randomAlphanumeric(2) + "-Bridge")
+            .setNetworkName(p2pGroupName())
             .setPassphrase(randomAlphanumeric(16))
             .apply {
                 // setGroupOperatingFrequency is API 29+; older devices
