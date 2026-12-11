@@ -223,18 +223,15 @@ fun p2pGroupName(context: Context): String {
     val random = java.security.SecureRandom()
     val xy = (1..2).map { chars[random.nextInt(chars.length)] }.joinToString("")
     val prefix = "DIRECT-$xy-"
-    // 2.3.30: the SSID is 32 bytes and the prefix takes 10, so 22
-    // bytes are left for the tail. A device name longer than that
-    // would be cut mid-word, so use the model instead — it is
-    // short and still says which phone is sending.
+    // 2.3.31: the tail falls back in steps, never trimmed mid-word.
+    // The SSID is 32 bytes and the prefix takes 10, so 22 bytes
+    // are left for the tail. Device name if it fits, else the
+    // model, else "Bridge" — which always fits.
     val maxTail = 32 - prefix.toByteArray(Charsets.UTF_8).size
-    var name = if (deviceName.toByteArray(Charsets.UTF_8).size > maxTail) {
-        Build.MODEL
-    } else {
-        deviceName
-    }
-    while ((prefix + name).toByteArray(Charsets.UTF_8).size > 32 && name.isNotEmpty()) {
-        name = name.dropLast(1)
+    val name = when {
+        deviceName.toByteArray(Charsets.UTF_8).size <= maxTail -> deviceName
+        Build.MODEL.toByteArray(Charsets.UTF_8).size <= maxTail -> Build.MODEL
+        else -> "Bridge"
     }
     return prefix + name
 }
