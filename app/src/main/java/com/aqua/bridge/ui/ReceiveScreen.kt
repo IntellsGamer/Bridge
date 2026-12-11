@@ -67,10 +67,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -226,18 +228,63 @@ private fun installReceivedApk(
 // 2.2.54: one file currently downloading, for the multi-card UI.
 data class ActiveDownload(val index: Int, val name: String, val downloaded: Long, val total: Long)
 
-// 2.2.54: files smaller than this download up to 3 at a time over
+// 2.3.33: one card for one file being received. Its own
+// composable, so the only progress it reads is its own key
+// from the snapshot map — when that file moves, only this
+// card recomposes, not the other cards or the header. The
+// fallback covers the old single-file display when the map
+// is empty but a current file is set.
+@Composable
+fun ReceiveFileCard(
+    index: Int,
+    fileCount: Int,
+    activeDownloads: SnapshotStateMap<Int, ActiveDownload>,
+    fallback: ActiveDownload?
+) {
+    val a = activeDownloads[index] ?: fallback ?: return
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "File ${a.index + 1} of $fileCount",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                truncateMiddle(a.name),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1
+            )
+            if (a.total > 0) {
+                val filePct = (a.downloaded * 100 / a.total).coerceIn(0, 100)
+                LinearProgressIndicator(
+                    progress = { (a.downloaded.toFloat() / a.total.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "${formatSize(a.downloaded)} of ${formatSize(a.total)} ($filePct%)",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        }
+    }
+}
+
+// 2.2.54: files smaller than this download up to 5 at a time over
 // parallel HTTP/1.1 connections. A small file's whole transfer is
 // mostly one round trip plus its hash and ack, so downloading
-// three at once keeps the link busy while each file's hash and
+// five at once keeps the link busy while each file's hash and
 // ack finish. A big file (16 MiB or more) never runs alongside
 // another big file: one big stream already saturates the link,
 // and parallel big streams just split it. When a big file is
-// running, at most one small file joins it, so the window is
-// 3 small, or 1 big + 1 small, or 1 big alone when the next
+// running, small files fill the remaining slots, so the window is
+// 5 small, or 1 big + up to 4 small, or 1 big alone when the next
 // file is big too.
+// 2.3.33: the window is 5, not 3. When a file hits 100% and is
+// verifying, its slot frees at once (the ack flies in the
+// background), so the next download starts without waiting for
+// the checksum and ack to finish.
 const val SMALL_FILE_MAX_BYTES = 16L * 1024 * 1024
-const val PARALLEL_DOWNLOADS = 3
+const val PARALLEL_DOWNLOADS = 5
 
 // 2.2.54: one file's download outcome, for the parallel batches.
 // Done carries the saved path and size; Failed means all 3
@@ -250,7 +297,7 @@ sealed interface FileOutcome {
 }
 
 // 2.2.54: the next batch of file indices to download together.
-// Small files go up to 3 at a time; a large file goes alone.
+// Small files go up to 5 at a time; a large file goes alone.
 // Skips indices already completed. Returns the batch and the
 // index to resume scanning from after it.
 fun nextDownloadBatch(
@@ -293,11 +340,16 @@ class ReceiveState {
     val currentFileDownloaded = mutableStateOf(0L)
     val currentFileTotal = mutableStateOf(0L)
     // 2.2.54: the files currently downloading, one entry per
-    // active file (up to 3: 3 small, or 1 big + 1 small). The UI
+    // active file (up to 5: 5 small, or 1 big + up to 4 small). The UI
     // shows a card per active file, each with its own progress
-    // bar. A snapshot list, so replacing an entry recomposes
-    // just that card.
-    val activeDownloads = mutableStateListOf<ActiveDownload>()
+    // bar.
+    // 2.3.33: a snapshot map keyed by file index, not a list.
+    // The old list was read whole (toList) inside the header,
+    // so one file's chunk recomposed every card at once — the
+    // same massive rebuild as the sender. A snapshot map
+    // notifies per key, so a card that reads only its own index
+    // recomposes only when that file moves.
+    val activeDownloads = mutableStateMapOf<Int, ActiveDownload>()
     val reconnecting = mutableStateOf(false)
     val completedIndices = mutableSetOf<Int>()
     val disconnected = mutableStateOf(false)
@@ -986,8 +1038,8 @@ fun ReceiveScreen(
                         withContext(Dispatchers.Main) {
                             phase = ReceivePhase.DOWNLOADING
                             reconnecting = false
-                            if (activeDownloads.none { it.index == index }) {
-                                activeDownloads.add(ActiveDownload(index, entry.path, 0L, entry.size))
+                            if (index !in activeDownloads) {
+                                activeDownloads[index] = ActiveDownload(index, entry.path, 0L, entry.size)
                             }
                         }
                         try {
@@ -1004,16 +1056,16 @@ fun ReceiveScreen(
                                     // the batch's first file; the
                                     // per-file card reads
                                     // activeDownloads, updated here.
+                                    // 2.3.33: put by file index into
+                                    // the snapshot map, so only this
+                                    // file's card is notified.
                                     if (index + 1 == currentFileIndex) {
                                         currentFileDownloaded = downloaded
                                         currentFileTotal = total
                                     }
-                                    val pos = activeDownloads.indexOfFirst { it.index == index }
-                                    if (pos >= 0) {
-                                        try {
-                                            activeDownloads[pos] = ActiveDownload(index, entry.path, downloaded, total)
-                                        } catch (_: Exception) {
-                                        }
+                                    try {
+                                        activeDownloads[index] = ActiveDownload(index, entry.path, downloaded, total)
+                                    } catch (_: Exception) {
                                     }
                                     // 1.0.22 / 1.0.24: push the
                                     // foreground-service notification
@@ -1036,8 +1088,24 @@ fun ReceiveScreen(
                                 throw TransferClient.DownloadException("Hash mismatch for ${entry.path}")
                             }
                             inFlight.remove(index)
-                            activeDownloads.removeAll { it.index == index }
-                            TransferClient.ack(workingDesc, index, network = downloadNet())
+                            activeDownloads.remove(index)
+                            // 2.3.33: ack in the background. The file
+                            // is verified and its slot frees now,
+                            // instead of after the ack round trip, so
+                            // the next download starts at once while
+                            // this ack flies. The final /done drain
+                            // re-acks everything, so a lost ack is
+                            // covered and the sender still learns
+                            // the file landed. The network is pinned
+                            // before launching, so a later network
+                            // change cannot misroute the ack.
+                            val ackNet = downloadNet()
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    TransferClient.ack(workingDesc, index, network = ackNet)
+                                } catch (_: Exception) {
+                                }
+                            }
                             return FileOutcome.Done(savedPath, entry.size)
                         } catch (e: Exception) {
                             // A failed attempt can mean the network
@@ -1059,7 +1127,7 @@ fun ReceiveScreen(
                         }
                     }
                     inFlight.remove(index)
-                    activeDownloads.removeAll { it.index == index }
+                    activeDownloads.remove(index)
                     return FileOutcome.Failed(entry.path)
                 }
                 // Apply one file's outcome to the shared lists. Runs
@@ -1083,16 +1151,20 @@ fun ReceiveScreen(
                         is FileOutcome.Failed -> return false
                     }
                 }
-                // 2.2.64: sliding window, not batches. Up to 3 files
+                // 2.2.64: sliding window, not batches. Up to 5 files
                 // download at once; the moment one finishes, the
                 // next starts in its place. Before this, a batch
                 // of 3 waited for its slowest file before the next
                 // batch started, so fast files' slots sat idle while
                 // the tail crawled. A large file never runs
                 // alongside another large file. When one is running,
-                // at most one small file joins it, so the window is
-                // 3 small, or 1 big + 1 small, or 1 big alone when
-                // the next file is big too.
+                // small files fill the remaining slots, so the window
+                // is 5 small, or 1 big + up to 4 small, or 1 big
+                // alone when the next file is big too.
+                // 2.3.33: the window is 5, not 3, and a file's slot
+                // frees the moment it is verified (its ack flies
+                // in the background), so a 100% file being
+                // checksummed no longer holds a slot idle.
                 val pending = ArrayDeque<Int>()
                 for (i in manifest.files.indices) {
                     if (i !in completedIndices) pending.addLast(i)
@@ -1136,17 +1208,16 @@ fun ReceiveScreen(
                     }
                     // Fill free slots. A large file only starts
                     // when no other large file is running, so it
-                    // may run alongside one small file but never
+                    // may run alongside small files but never
                     // alongside another large file. If the next
                     // file is large and one is already running,
                     // wait — do not put a second large file in
-                    // the window. A small file joins when a slot
-                    // is free, but when a large file is running
-                    // the window caps at 2 total (1 big + 1
-                    // small), so the big stream keeps most of
-                    // the link and the small file still finishes
-                    // fast instead of splitting the remainder
-                    // three ways.
+                    // the window. A small file joins whenever a
+                    // slot is free, up to 5 at once, so the window
+                    // is 5 small, or 1 big + up to 4 small.
+                    // 2.3.33: the cap when a big file is running
+                    // was 2 total (1 big + 1 small); with 5
+                    // windows the small files fill the rest.
                     while (running.size < PARALLEL_DOWNLOADS && pending.isNotEmpty()) {
                         val next = pending.first()
                         val bigRunning = running.keys.any { manifest.files[it].size >= SMALL_FILE_MAX_BYTES }
@@ -1157,7 +1228,6 @@ fun ReceiveScreen(
                             }
                             break
                         }
-                        if (bigRunning && running.size >= 2) break
                         pending.removeFirst()
                         running[next] = async { downloadOneFile(next, manifest.files[next]) }
                     }
@@ -1632,42 +1702,26 @@ fun ReceiveScreen(
                         }
                     }
                     // 2.2.54: one card per file currently downloading
-                    // (up to 3 at a time: 3 small, or 1 big + 1
-                    // small), each with its own progress bar. Falls
+                    // (up to 5 at a time: 5 small, or 1 big + up to
+                    // 4 small), each with its own progress bar. Falls
                     // back to the single current-file card when the
-                    // active list is empty.
+                    // active map is empty.
+                    // 2.3.33: each card is its own composable
+                    // (ReceiveFileCard) reading only its own key
+                    // from the snapshot map. Before this the header
+                    // read the whole list (toList) and looped over
+                    // it in one scope, so one file's chunk
+                    // recomposed every card at once.
                     if (phase == ReceivePhase.DOWNLOADING) {
-                        val cards = if (activeDownloads.isNotEmpty()) {
-                            activeDownloads.toList()
-                        } else if (currentFile.isNotEmpty()) {
-                            listOf(ActiveDownload(currentFileIndex - 1, currentFile, currentFileDownloaded, currentFileTotal))
-                        } else emptyList()
-                        for (a in cards) {
-                            Card {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        "File ${a.index + 1} of $fileCount",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        truncateMiddle(a.name),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1
-                                    )
-                                    if (a.total > 0) {
-                                        val filePct = (a.downloaded * 100 / a.total).coerceIn(0, 100)
-                                        LinearProgressIndicator(
-                                            progress = { (a.downloaded.toFloat() / a.total.toFloat()).coerceIn(0f, 1f) },
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Text(
-                                            "${formatSize(a.downloaded)} of ${formatSize(a.total)} ($filePct%)",
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    }
-                                }
+                        if (activeDownloads.isNotEmpty()) {
+                            for (idx in activeDownloads.keys.toList()) {
+                                ReceiveFileCard(idx, fileCount, activeDownloads, null)
                             }
+                        } else if (currentFile.isNotEmpty()) {
+                            ReceiveFileCard(
+                                currentFileIndex - 1, fileCount, activeDownloads,
+                                ActiveDownload(currentFileIndex - 1, currentFile, currentFileDownloaded, currentFileTotal)
+                            )
                         }
                     }
                     Text("Saving to $destDir", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

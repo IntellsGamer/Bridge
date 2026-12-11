@@ -68,9 +68,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -222,10 +224,16 @@ class SendState {
     val currentIndex = mutableStateOf(-1)
     val currentSent = mutableStateOf(0L)
     // 2.2.54: bytes sent per file index, for the multi-card UI —
-    // one card per file currently downloading (up to 3 at a time
+    // one card per file currently downloading (up to 5 at a time
     // for small files). Only indices with bytes in flight are in
     // the map.
-    val sentByIndex = mutableStateOf<Map<Int, Long>>(emptyMap())
+    // 2.3.33: a snapshot map, not a whole-map state. The server
+    // emits a fresh map on every chunk, and a whole-map state
+    // invalidates every card that read it — with 800 files that
+    // recomposed all 800 cards on every chunk, which is the lag.
+    // A snapshot map notifies per key, so a card that reads only
+    // its own index recomposes only when that file moves.
+    val sentByIndex = mutableStateMapOf<Int, Long>()
     val acked = mutableStateOf<Set<Int>>(emptySet())
     val speedText = mutableStateOf("")
     // 2.3.9: the receiver-done flag, latched. The server's own
@@ -308,6 +316,43 @@ fun stopSendSession(
 // the phone can lock mid-transfer and the Wi-Fi link can drop.
 // The flag is cleared when the screen leaves or the transfer
 // stops, so it never keeps the screen on outside a transfer.
+// 2.3.33: one card for one file being sent. Its own
+// composable, so the only progress it reads is its own key
+// from the snapshot map — when that file moves, only this
+// card recomposes, not the other 799. The map reference
+// itself never changes, so passing it in does not read
+// state in the caller.
+@Composable
+fun SendFileCard(
+    index: Int,
+    totalFiles: Int,
+    file: SelectedFile,
+    sentByIndex: SnapshotStateMap<Int, Long>
+) {
+    val sent = sentByIndex[index] ?: 0L
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "File ${index + 1} of $totalFiles",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(file.relativePath, style = MaterialTheme.typography.titleMedium)
+            if (file.size > 0) {
+                val filePct = (sent * 100 / file.size).coerceIn(0, 100)
+                LinearProgressIndicator(
+                    progress = { (sent.toFloat() / file.size.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "${formatSize(sent)} of ${formatSize(file.size)} ($filePct%)",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun KeepScreenOn(active: Boolean) {
     val context = LocalContext.current
@@ -396,7 +441,9 @@ fun SendScreen(
     var currentIndex by state.currentIndex
     var currentSent by state.currentSent
     // 2.2.54: bytes sent per file index, for the multi-card UI.
-    var sentByIndex by state.sentByIndex
+    // 2.3.33: the per-file map is a snapshot map, read directly
+    // (not via a delegate) so each card reads only its own key.
+    val sentByIndex = state.sentByIndex
     // 1.0.22: the files the receiver confirmed, for the sent list,
     // and a throttle for the foreground-service progress push, so
     // a 3 GB file does not fire a startService per 8 KB chunk.
@@ -1527,8 +1574,18 @@ fun SendScreen(
                     srv.currentSent.collect { currentSent = it }
                 }
                 // 2.2.54: per-file sent bytes, for the multi-card UI.
+                // 2.3.33: sync per key into the snapshot map, so
+                // only the files that actually moved notify their
+                // card. Replacing the whole map would invalidate
+                // every card on every chunk.
                 scope.launch {
-                    srv.sentByIndexFlow.collect { sentByIndex = it }
+                    srv.sentByIndexFlow.collect { map ->
+                        val stale = sentByIndex.keys.filter { it !in map }
+                        for (k in stale) sentByIndex.remove(k)
+                        for ((k, v) in map) {
+                            if (sentByIndex[k] != v) sentByIndex[k] = v
+                        }
+                    }
                 }
                 scope.launch {
                     srv.ackedIndicesFlow.collect { acked = it }
@@ -1756,47 +1813,27 @@ fun SendScreen(
                         )
                     }
                 }
-                // 2.3.11: one card per file not yet confirmed, each
-                // with its own progress bar. The old code only
-                // showed files currently in the in-flight map, so
-                // on a fast transfer the map could shrink to 1
-                // file before the screen ever rendered a frame
-                // with all 3 — the other two never appeared at
-                // all, even though the server was serving them
-                // fine. Now every unconfirmed file has a card
-                // from the first frame, and its progress comes
-                // from the per-file map (0% before its stream
-                // starts, 100% once it finished and is awaiting
-                // its ack, which 2.3.10 keeps in the map).
-                // Confirmed files move to the Files list below.
-                val activeCards = selected.indices.filter { it !in acked }
-                for (i in activeCards) {
-                    val current = selected.getOrNull(i) ?: continue
-                    val sent = sentByIndex[i] ?: 0L
-                    Card {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                "File ${i + 1} of ${selected.size}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(current.relativePath, style = MaterialTheme.typography.titleMedium)
-                            if (current.size > 0) {
-                                val filePct = (sent * 100 / current.size).coerceIn(0, 100)
-                                LinearProgressIndicator(
-                                    progress = { (sent.toFloat() / current.size.toFloat()).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Text(
-                                    "${formatSize(sent)} of ${formatSize(current.size)} ($filePct%)",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            }
-                        }
-                    }
-                }
                 } // end of the header Column
                 } // end of the header item
+                // 2.3.33: one lazy item per unconfirmed file, each
+                // its own card (SendFileCard). Before this the
+                // cards all lived inside the header item, so one
+                // file's chunk recomposed every card at once — with
+                // 800 files that is the lag. Now each card reads
+                // only its own key from the snapshot map, so only
+                // the file that moved recomposes, and only the
+                // cards on screen are composed at all.
+                // 2.3.11: every unconfirmed file has a card from
+                // the first frame, and its progress comes from the
+                // per-file map (0% before its stream starts, 100%
+                // once it finished and is awaiting its ack, which
+                // 2.3.10 keeps in the map). Confirmed files move
+                // to the Files list below.
+                val activeCards = selected.indices.filter { it !in acked }
+                items(activeCards, key = { it }) { i ->
+                    val current = selected.getOrNull(i) ?: return@items
+                    SendFileCard(i, selected.size, current, sentByIndex)
+                }
                 // 2.2.21: the "Files" heading separates the live
                 // file progress above from the list of files
                 // already sent below. It only shows once at least
