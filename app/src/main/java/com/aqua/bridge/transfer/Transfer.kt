@@ -489,7 +489,12 @@ class TransferServer(
                     // 2.2.54: close every in-flight file stream when
                     // no chunk has arrived for 30s. A single stalled
                     // stream no longer stands for the whole transfer.
-                    val stalled = activeFileClients.toList()
+                    // toList() iterates the synchronized set, so
+                    // snapshot it under the lock — a file starting
+                    // or finishing on another thread would otherwise
+                    // throw ConcurrentModificationException here and
+                    // kill the server thread mid-transfer.
+                    val stalled = synchronized(activeFileClients) { activeFileClients.toList() }
                     if (stalled.isNotEmpty() && now - lastChunkMs > 30_000) {
                         stalled.forEach { try { it.close() } catch (_: IOException) { } }
                     } else if (stalled.isEmpty()) {
@@ -620,7 +625,18 @@ class TransferServer(
                         writeResponse(client, 400, "Bad Request", ByteArray(0)); return
                     }
                     ackedIndices.add(index)
-                    _ackedIndices.value = ackedIndices.toSet()
+                    // The acked set is a synchronized set, so add is
+                    // thread-safe, but toSet() iterates it — and two
+                    // /ack requests can land at once with parallel
+                    // downloads. Iterating while another thread adds
+                    // throws ConcurrentModificationException, which
+                    // kills the server thread and takes the whole
+                    // sender app (and its server) down with it. That
+                    // is the 55-61% crash on an 800-file transfer:
+                    // after hundreds of acks, the race finally hits.
+                    // Synchronize the snapshot like the /manifest
+                    // handler already does.
+                    _ackedIndices.value = synchronized(ackedIndices) { ackedIndices.toSet() }
                     // 2.3.10: the receiver confirmed this file, so
                     // its card can go away now and its bytes move
                     // to the completed count. A file the receiver
@@ -680,7 +696,9 @@ class TransferServer(
                     // /done is the only guarantee the sender gets.)
                     _receiverDone.value = true
                     for (i in files.indices) ackedIndices.add(i)
-                    _ackedIndices.value = ackedIndices.toSet()
+                    // Same race as /ack above: toSet() iterates the
+                    // synchronized set, so snapshot it under the lock.
+                    _ackedIndices.value = synchronized(ackedIndices) { ackedIndices.toSet() }
                     // 2.3.10: a lost ack must not leave a file's
                     // card up, or its bytes out of the completed
                     // count. /done means every file landed, so
