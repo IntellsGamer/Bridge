@@ -2203,6 +2203,12 @@ fun SendScreen(
             Button(
                 onClick = {
                     if (receiverDone) {
+                        // The transfer is over, so the progress
+                        // notification goes away now, not 35s later
+                        // when the delayed session stop fires. The
+                        // server stays up for /done; only the
+                        // notification is dismissed.
+                        TransferService.stop(context)
                         phase = SendPhase.PICKING; onSelectedChange(emptyList()); skipped = 0; payload = null
                     } else {
                         showReceiverNotDoneDialog = true
@@ -2626,6 +2632,12 @@ fun SendScreen(
                         OutlinedButton(onClick = { showReceiverNotDoneDialog = false }) { Text("Wait") }
                         Button(onClick = {
                             showReceiverNotDoneDialog = false
+                            // Same as the plain "Send more files"
+                            // path: the progress notification goes
+                            // away now. The server stays up for
+                            // /done; only the notification is
+                            // dismissed.
+                            TransferService.stop(context)
                             phase = SendPhase.PICKING; onSelectedChange(emptyList()); skipped = 0; payload = null
                         }) { Text("Send more anyway") }
                     }
