@@ -1548,6 +1548,15 @@ fun SendScreen(
                                 disconnected = false
                                 showDisconnectDialog = false
                                 showQrAgain = false
+                                // The receiver is back and working
+                                // (it fetched the manifest to resume).
+                                // If the transfer had already been
+                                // marked done, a 35s stop was counting
+                                // down — cancel it, or it fires
+                                // mid-recovery and kills the session
+                                // while the receiver is still deduping.
+                                state.pendingStopJob?.cancel()
+                                state.pendingStopJob = null
                                 // 2.2.15: first download marks the
                                 // start, for the You tab's time.
                                 // A resume keeps the original start,

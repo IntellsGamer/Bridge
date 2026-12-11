@@ -596,7 +596,14 @@ class TransferServer(
                     // manifest first, and that is the reconnect,
                     // so the sender leaves the lost-connection
                     // dialog behind instead of staying on it.
-                    if (_state.value == State.WAITING || _state.value == State.DISCONNECTED) {
+                    // Also flips COMPLETED back: a receiver that
+                    // resumes after the sender already marked the
+                    // transfer done (all files acked, but the
+                    // receiver is still deduping or finalising)
+                    // fetches the manifest to resume, and that
+                    // means the transfer is not over — the 35s
+                    // stop timer must not fire while it works.
+                    if (_state.value == State.WAITING || _state.value == State.DISCONNECTED || _state.value == State.COMPLETED) {
                         _state.value = State.DOWNLOADING
                     }
                     val manifest = PackageManifest(
