@@ -24,9 +24,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -81,6 +87,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -235,6 +242,13 @@ class SendState {
     // its own index recomposes only when that file moves.
     val sentByIndex = mutableStateMapOf<Int, Long>()
     val acked = mutableStateOf<Set<Int>>(emptySet())
+    // 2.3.36: which files have started transferring (bytes in
+    // flight, or 100% awaiting ack) — the key set of sentByIndex,
+    // kept as its own state so the card list recomposes only when
+    // a file starts or confirms, never per chunk. The sender
+    // shows normal cards for these, small cards for the next 2
+    // files in line, and hides the rest.
+    val startedIndices = mutableStateOf<Set<Int>>(emptySet())
     val speedText = mutableStateOf("")
     // 2.3.9: the receiver-done flag, latched. The server's own
     // flow dies with the server (stopAll nulls it, and the UI
@@ -322,32 +336,95 @@ fun stopSendSession(
 // card recomposes, not the other 799. The map reference
 // itself never changes, so passing it in does not read
 // state in the caller.
+// 2.3.36: two shapes. A file that has started transferring
+// gets the normal card: "File X of N", the name, its progress
+// bar and bytes line. One of the next 2 files in line gets a
+// small card: just the muted name and size. When a small
+// card's file starts, the same card expands into the normal
+// one — padding, name size and color animate, and the label,
+// bar and bytes rows expand and fade in. The spacers live
+// inside the animated rows so a collapsed row takes no space
+// at all: small is 44dp tall, normal 120dp, like the mockup.
 @Composable
 fun SendFileCard(
     index: Int,
     totalFiles: Int,
     file: SelectedFile,
-    sentByIndex: SnapshotStateMap<Int, Long>
+    sentByIndex: SnapshotStateMap<Int, Long>,
+    started: Boolean,
+    modifier: Modifier = Modifier
 ) {
     val sent = sentByIndex[index] ?: 0L
-    Card {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "File ${index + 1} of $totalFiles",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(file.relativePath, style = MaterialTheme.typography.titleMedium)
-            if (file.size > 0) {
-                val filePct = (sent * 100 / file.size).coerceIn(0, 100)
-                LinearProgressIndicator(
-                    progress = { (sent.toFloat() / file.size.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth()
-                )
+    val verticalPadding by animateDpAsState(
+        if (started) 16.dp else 12.dp, tween(450), label = "cardPadding"
+    )
+    val nameSize by animateFloatAsState(
+        if (started) 16f else 14f, tween(450), label = "nameSize"
+    )
+    val nameLineHeight by animateFloatAsState(
+        if (started) 24f else 20f, tween(450), label = "nameLineHeight"
+    )
+    val nameColor by animateColorAsState(
+        if (started) MaterialTheme.colorScheme.onSurface
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        tween(450), label = "nameColor"
+    )
+    Card(modifier) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = verticalPadding)) {
+            AnimatedVisibility(
+                visible = started,
+                enter = expandVertically(tween(450)) + fadeIn(tween(300, delayMillis = 100)),
+                exit = shrinkVertically(tween(300)) + fadeOut(tween(200))
+            ) {
+                Column {
+                    Text(
+                        "File ${index + 1} of $totalFiles",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${formatSize(sent)} of ${formatSize(file.size)} ($filePct%)",
-                    style = MaterialTheme.typography.bodyMedium
+                    truncateMiddle(file.relativePath),
+                    fontSize = nameSize.sp,
+                    lineHeight = nameLineHeight.sp,
+                    fontWeight = if (started) FontWeight.Medium else FontWeight.Normal,
+                    color = nameColor,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
                 )
+                AnimatedVisibility(
+                    visible = !started,
+                    enter = expandHorizontally(tween(300)) + fadeIn(tween(300)),
+                    exit = shrinkHorizontally(tween(300)) + fadeOut(tween(200))
+                ) {
+                    Text(
+                        formatSize(file.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = started && file.size > 0,
+                enter = expandVertically(tween(450)) + fadeIn(tween(300, delayMillis = 150)),
+                exit = shrinkVertically(tween(300)) + fadeOut(tween(200))
+            ) {
+                Column {
+                    Spacer(Modifier.height(8.dp))
+                    val filePct = (sent * 100 / file.size).coerceIn(0, 100)
+                    LinearProgressIndicator(
+                        progress = { (sent.toFloat() / file.size.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "${formatSize(sent)} of ${formatSize(file.size)} ($filePct%)",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
         }
     }
@@ -460,6 +537,7 @@ fun SendScreen(
     // and a throttle for the foreground-service progress push, so
     // a 3 GB file does not fire a startService per 8 KB chunk.
     var acked by state.acked
+    var startedIndices by state.startedIndices
     val lastServicePush = state.lastServicePush
     // 1.0.24: live speed and ETA under the overall progress bar.
     // Same 1 s throttle as the service push, so the line updates
@@ -1597,6 +1675,11 @@ fun SendScreen(
                         for ((k, v) in map) {
                             if (sentByIndex[k] != v) sentByIndex[k] = v
                         }
+                        // 2.3.36: the started set only changes when
+                        // a file starts or confirms, so the card
+                        // list never recomposes per chunk.
+                        val keys = map.keys.toSet()
+                        if (startedIndices != keys) startedIndices = keys
                     }
                 }
                 scope.launch {
@@ -1779,7 +1862,13 @@ fun SendScreen(
                 // scrolling Column had — without it the title, mode,
                 // progress and file card stack with no gap at all
                 // and the spacing looks broken.
-                item {
+                // 2.3.36: every item in this list has a stable
+                // key, so the scroll position anchors to the item
+                // on screen by identity, not by position. A card
+                // expanding or confirming above the viewport then
+                // never moves what the user is looking at, even
+                // mid-scroll in the Files section.
+                item(key = "header") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Sending…", style = MaterialTheme.typography.headlineMedium)
                 Text(
@@ -1827,31 +1916,44 @@ fun SendScreen(
                 }
                 } // end of the header Column
                 } // end of the header item
-                // 2.3.33: one lazy item per unconfirmed file, each
-                // its own card (SendFileCard). Before this the
-                // cards all lived inside the header item, so one
-                // file's chunk recomposed every card at once — with
-                // 800 files that is the lag. Now each card reads
-                // only its own key from the snapshot map, so only
-                // the file that moved recomposes, and only the
-                // cards on screen are composed at all.
-                // 2.3.11: every unconfirmed file has a card from
-                // the first frame, and its progress comes from the
-                // per-file map (0% before its stream starts, 100%
-                // once it finished and is awaiting its ack, which
-                // 2.3.10 keeps in the map). Confirmed files move
-                // to the Files list below.
-                val activeCards = selected.indices.filter { it !in acked }
-                items(activeCards, key = { it }) { i ->
+                // 2.3.33: one lazy item per shown file, each its
+                // own card (SendFileCard). Before this the cards
+                // all lived inside the header item, so one file's
+                // chunk recomposed every card at once — with 800
+                // files that is the lag. Now each card reads only
+                // its own key from the snapshot map, so only the
+                // file that moved recomposes, and only the cards
+                // on screen are composed at all.
+                // 2.3.36: only the transferring files and the
+                // next 2 in line get cards — normal cards for the
+                // transferring ones, small cards for the next 2,
+                // which expand into normal cards when they start.
+                // Everything past the next 2 stays hidden until
+                // it moves up. Confirmed files are in the Files
+                // list below. Cards fade in and out and glide to
+                // their new place (animateItem), so a file
+                // finishing animates instead of popping.
+                val transferring = selected.indices.filter { it !in acked && it in startedIndices }
+                val upcoming = selected.indices.filter { it !in acked && it !in startedIndices }.take(2)
+                val activeCards = (transferring + upcoming).sorted()
+                items(activeCards, key = { "card-$it" }) { i ->
                     val current = selected.getOrNull(i) ?: return@items
-                    SendFileCard(i, selected.size, current, sentByIndex)
+                    SendFileCard(
+                        i, selected.size, current, sentByIndex,
+                        started = i in startedIndices,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(300),
+                            fadeOutSpec = tween(300),
+                            placementSpec = tween(350)
+                        )
+                    )
                 }
                 // 2.2.21: the "Files" heading separates the live
                 // file progress above from the list of files
                 // already sent below. It only shows once at least
                 // one file is done, so it never heads an empty list.
                 if (acked.isNotEmpty()) {
-                    item {
+                    item(key = "files-heading") {
                         Text(
                             "Files",
                             style = MaterialTheme.typography.headlineSmall,
@@ -1862,9 +1964,17 @@ fun SendScreen(
                 // 1.0.22: the files the receiver confirmed, listed
                 // the same way the Receive screen lists what arrived.
                 // Lazy: only the rows on screen are composed.
-                items(acked.sorted()) { i ->
+                // 2.3.36: keyed, and each row fades in as its file
+                // confirms — the finish animation.
+                items(acked.sorted(), key = { "done-$it" }) { i ->
                     val sent = selected.getOrNull(i) ?: return@items
-                    Card {
+                    Card(
+                        Modifier.animateItem(
+                            fadeInSpec = tween(300),
+                            fadeOutSpec = tween(300),
+                            placementSpec = tween(350)
+                        )
+                    ) {
                         Row(
                             Modifier.fillMaxWidth().padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1879,7 +1989,7 @@ fun SendScreen(
                         }
                     }
                 }
-                item {
+                item(key = "trailing") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Timer paused while downloading", style = MaterialTheme.typography.bodyMedium)
                 if (disconnected) {

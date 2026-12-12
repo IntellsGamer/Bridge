@@ -20,6 +20,7 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -240,10 +241,11 @@ fun ReceiveFileCard(
     index: Int,
     fileCount: Int,
     activeDownloads: SnapshotStateMap<Int, ActiveDownload>,
-    fallback: ActiveDownload?
+    fallback: ActiveDownload?,
+    modifier: Modifier = Modifier
 ) {
     val a = activeDownloads[index] ?: fallback ?: return
-    Card {
+    Card(modifier) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 "File ${a.index + 1} of $fileCount",
@@ -1717,7 +1719,11 @@ fun ReceiveScreen(
                     // scrolling Column had — without it the title, mode,
                     // progress and file card stack with no gap at all
                     // and the spacing looks broken.
-                    item {
+                    // 2.3.36: every item has a stable key, so the
+                    // scroll position anchors by identity and cards
+                    // finishing above the viewport never move the
+                    // user's place, even mid-scroll in Files.
+                    item(key = "header") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(if (phase == ReceivePhase.DONE) "Done" else "Receiving…", style = MaterialTheme.typography.headlineMedium)
                     descriptor?.let {
@@ -1780,6 +1786,8 @@ fun ReceiveScreen(
                             )
                         }
                     }
+                    } // end of the header Column
+                    } // end of the header item
                     // 2.2.54: one card per file currently downloading
                     // (up to 5 in the window: 3 downloading, or 1
                     // big + 1 small downloading plus up to 2 at
@@ -1788,41 +1796,61 @@ fun ReceiveScreen(
                     // card when the active map is empty.
                     // 2.3.33: each card is its own composable
                     // (ReceiveFileCard) reading only its own key
-                    // from the snapshot map. Before this the header
-                    // read the whole list (toList) and looped over
-                    // it in one scope, so one file's chunk
-                    // recomposed every card at once.
+                    // from the snapshot map, so one file's chunk
+                    // recomposes only its card.
+                    // 2.3.36: the cards are their own keyed items
+                    // now, not part of the header, with the same
+                    // finish animation as the sender: a card fades
+                    // out as its file lands, the rest glide to
+                    // their new place, and the received row fades
+                    // in below.
                     if (phase == ReceivePhase.DOWNLOADING) {
                         if (activeDownloads.isNotEmpty()) {
-                            for (idx in activeDownloads.keys.toList()) {
-                                ReceiveFileCard(idx, fileCount, activeDownloads, null)
+                            items(activeDownloads.keys.sorted(), key = { "dl-$it" }) { idx ->
+                                ReceiveFileCard(
+                                    idx, fileCount, activeDownloads, null,
+                                    Modifier.animateItem(
+                                        fadeInSpec = tween(300),
+                                        fadeOutSpec = tween(300),
+                                        placementSpec = tween(350)
+                                    )
+                                )
                             }
                         } else if (currentFile.isNotEmpty()) {
-                            ReceiveFileCard(
-                                currentFileIndex - 1, fileCount, activeDownloads,
-                                ActiveDownload(currentFileIndex - 1, currentFile, currentFileDownloaded, currentFileTotal)
-                            )
+                            item(key = "dl-${currentFileIndex - 1}") {
+                                ReceiveFileCard(
+                                    currentFileIndex - 1, fileCount, activeDownloads,
+                                    ActiveDownload(currentFileIndex - 1, currentFile, currentFileDownloaded, currentFileTotal),
+                                    Modifier.animateItem(
+                                        fadeInSpec = tween(300),
+                                        fadeOutSpec = tween(300),
+                                        placementSpec = tween(350)
+                                    )
+                                )
+                            }
                         }
                     }
-                    Text("Saving to $destDir", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (reconnecting) {
-                        Text("Reconnecting to sender…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                    } else if (disconnected) {
-                        Text(
-                            "Waiting for the sender…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error
-                        )
+                    item(key = "status") {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Saving to $destDir", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (reconnecting) {
+                                Text("Reconnecting to sender…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                            } else if (disconnected) {
+                                Text(
+                                    "Waiting for the sender…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
                     }
-                    } // end of the header Column
-                    } // end of the header item
                     // 2.2.21: the "Files" heading separates the live
                     // file progress above from the list of files
                     // already received below. It only shows once at
                     // least one file has landed, so it never heads
                     // an empty list.
                     if (receivedFiles.isNotEmpty()) {
-                        item {
+                        item(key = "files-heading") {
                             Text(
                                 "Files",
                                 style = MaterialTheme.typography.headlineSmall,
@@ -1842,9 +1870,16 @@ fun ReceiveScreen(
                     // 2.2.52: lazy — only the rows on screen are
                     // composed, so a 736-file transfer does not
                     // compose 736 cards and thumbnails at once.
-                    items(receivedFiles) { (path, size) ->
+                    // 2.3.36: keyed by path, each row fades in as
+                    // its file lands — the finish animation.
+                    items(receivedFiles, key = { "done-" + it.first }) { (path, size) ->
                         Card(
-                            onClick = { openReceivedFile(context, receiveDest, destDir, path) }
+                            onClick = { openReceivedFile(context, receiveDest, destDir, path) },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(300),
+                                fadeOutSpec = tween(300),
+                                placementSpec = tween(350)
+                            )
                         ) {
                             Row(
                                 Modifier.fillMaxWidth().padding(12.dp),
