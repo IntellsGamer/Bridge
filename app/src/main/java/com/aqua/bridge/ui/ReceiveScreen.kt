@@ -362,6 +362,15 @@ class ReceiveState {
     // notifies per key, so a card that reads only its own index
     // recomposes only when that file moves.
     val activeDownloads = mutableStateMapOf<Int, ActiveDownload>()
+    // 2.3.38: every write to activeDownloads happens under this
+    // lock. The downloads run on IO threads — up to 3 putting
+    // progress at once, plus removals at 100% — while the main
+    // thread composes the cards from the same map. Unsynchronized
+    // concurrent writes to a snapshot map can throw, which is
+    // part of why the receiver force-stopped at 100% when several
+    // files landed together. Reads in composition stay as they
+    // are; snapshot reads are isolated.
+    val activeDownloadsLock = Any()
     val reconnecting = mutableStateOf(false)
     val completedIndices = mutableSetOf<Int>()
     val disconnected = mutableStateOf(false)
@@ -779,7 +788,7 @@ fun ReceiveScreen(
         // a resume would then show a ghost file that is not
         // downloading. The completed set and received list below are
         // the ones a resume must keep, not this.
-        activeDownloads.clear()
+        synchronized(state.activeDownloadsLock) { activeDownloads.clear() }
         if (!resume) {
             completedIndices.clear()
             receivedFiles.clear()
@@ -1073,8 +1082,10 @@ fun ReceiveScreen(
                         withContext(Dispatchers.Main) {
                             phase = ReceivePhase.DOWNLOADING
                             reconnecting = false
-                            if (index !in activeDownloads) {
-                                activeDownloads[index] = ActiveDownload(index, entry.path, 0L, entry.size)
+                            synchronized(state.activeDownloadsLock) {
+                                if (index !in activeDownloads) {
+                                    activeDownloads[index] = ActiveDownload(index, entry.path, 0L, entry.size)
+                                }
                             }
                         }
                         try {
@@ -1098,9 +1109,15 @@ fun ReceiveScreen(
                                         currentFileDownloaded = downloaded
                                         currentFileTotal = total
                                     }
-                                    try {
+                                    // 2.3.38: under the lock — three
+                                    // downloads put progress from
+                                    // three threads at once. This
+                                    // used to be a bare put wrapped
+                                    // in try/catch, which swallowed
+                                    // the collision instead of
+                                    // preventing it.
+                                    synchronized(state.activeDownloadsLock) {
                                         activeDownloads[index] = ActiveDownload(index, entry.path, downloaded, total)
-                                    } catch (_: Exception) {
                                     }
                                     // 1.0.22 / 1.0.24: push the
                                     // foreground-service notification
@@ -1123,7 +1140,7 @@ fun ReceiveScreen(
                                 throw TransferClient.DownloadException("Hash mismatch for ${entry.path}")
                             }
                             inFlight.remove(index)
-                            activeDownloads.remove(index)
+                            synchronized(state.activeDownloadsLock) { activeDownloads.remove(index) }
                             // 2.3.35: the file hit 100% and is
                             // verified — it moves to a checksumming
                             // slot now, freeing its downloading slot
@@ -1171,7 +1188,7 @@ fun ReceiveScreen(
                         }
                     }
                     inFlight.remove(index)
-                    activeDownloads.remove(index)
+                    synchronized(state.activeDownloadsLock) { activeDownloads.remove(index) }
                     return FileOutcome.Failed(entry.path)
                 }
                 // Apply one file's outcome to the shared lists. Runs
@@ -1185,7 +1202,15 @@ fun ReceiveScreen(
                             totalDownloaded.addAndGet(outcome.size)
                             downloadedBytes = totalDownloaded.get()
                             importedList.add(outcome.savedPath)
-                            receivedFiles.add(outcome.savedPath to outcome.size)
+                            // 2.3.38: the Files list keys rows by
+                            // path, and a duplicate key crashes
+                            // the list outright. A dedup ack can
+                            // report a path that is already listed
+                            // (same file twice in one manifest),
+                            // so only list each path once.
+                            if (receivedFiles.none { it.first == outcome.savedPath }) {
+                                receivedFiles.add(outcome.savedPath to outcome.size)
+                            }
                             return true
                         }
                         is FileOutcome.Rejected -> {

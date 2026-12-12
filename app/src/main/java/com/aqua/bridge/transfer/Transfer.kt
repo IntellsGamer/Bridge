@@ -296,14 +296,24 @@ fun senderDeviceName(context: android.content.Context): String {
  * 1.0.24: live transfer speed, averaged over a short sliding window
  * so it does not jump with every chunk. Feed it (now, bytes) as the
  * transfer progresses; bytesPerSecond is 0 until two samples exist.
+ * 2.3.38: synchronized. Up to 3 downloads report progress from
+ * their own threads, and at 100% the once-a-second throttle is
+ * bypassed, so several files finishing together all called add()
+ * at the same moment on a plain ArrayDeque. Concurrent addLast /
+ * removeFirst corrupts the deque's internal array and throws —
+ * the receiver force-stopped right at 100% when multiple files
+ * landed while new ones ramped up. The sender shares this class
+ * and had the same exposure.
  */
 class SpeedMeter {
     private val samples = ArrayDeque<Pair<Long, Long>>()
+    @Synchronized
     fun add(nowMs: Long, bytes: Long) {
         samples.addLast(nowMs to bytes)
         while (samples.size > 1 && nowMs - samples.first().first > 3000) samples.removeFirst()
     }
 
+    @Synchronized
     fun bytesPerSecond(nowMs: Long): Double {
         if (samples.size < 2) return 0.0
         val (t0, b0) = samples.first()
@@ -312,6 +322,7 @@ class SpeedMeter {
         return if (dt > 0) (b1 - b0) / dt else 0.0
     }
 
+    @Synchronized
     fun reset() = samples.clear()
 }
 
