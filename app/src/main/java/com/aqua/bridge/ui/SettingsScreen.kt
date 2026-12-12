@@ -1,5 +1,7 @@
 package com.aqua.bridge.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -41,7 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.aqua.bridge.CrashLog
 import com.aqua.bridge.transfer.DirectMode
 import com.aqua.bridge.transfer.ReceiveLocation
 import com.aqua.bridge.transfer.TransferStats
@@ -117,6 +121,12 @@ fun SettingsScreen(
     var mode by remember { mutableStateOf(loadDefaultTransferMode(context)) }
     var theme by remember { mutableStateOf(loadThemeMode(context)) }
     var showClearDialog by remember { mutableStateOf(false) }
+    // 2.3.39: the last recorded crash, if any. Written by the
+    // uncaught-exception handler at crash time; shown here so a
+    // crash can be reported with its stack trace instead of from
+    // memory.
+    var crashLog by remember { mutableStateOf(CrashLog.read(context)) }
+    var showCrashLog by remember { mutableStateOf(false) }
     // 2.2.63: whether 5 GHz is currently locked out (a 5 GHz
     // group failed or came up on 2.4 GHz, so the option is greyed
     // out). The section below only shows while it is locked, with
@@ -343,6 +353,74 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        // 2.3.39: diagnostics. The last crash the app recorded,
+        // with its full stack trace, so it can be copied and sent
+        // for debugging. Empty until the app crashes.
+        SettingsSection(title = "Diagnostics", delayMs = 280) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                val log = crashLog
+                if (log == null) {
+                    Text(
+                        text = "Last crash",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "No crashes recorded",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    // Collapsed: the summary lines (time, version,
+                    // device, thread, exception). Tap to expand
+                    // the full stack trace.
+                    val summary = log.lineSequence().take(6).joinToString("\n")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showCrashLog = !showCrashLog }
+                    ) {
+                        Text(
+                            text = "Last crash",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (showCrashLog) log else summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (showCrashLog) "Tap to hide the full log" else "Tap to show the full log",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Bridge crash log", log))
+                        }) {
+                            Text("Copy", color = MaterialTheme.colorScheme.primary)
+                        }
+                        TextButton(onClick = {
+                            CrashLog.clear(context)
+                            crashLog = null
+                            showCrashLog = false
+                        }) {
+                            Text("Clear", color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
                 }
             }
         }
