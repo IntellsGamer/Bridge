@@ -1799,33 +1799,21 @@ fun ReceiveScreen(
                     // from the snapshot map, so one file's chunk
                     // recomposes only its card.
                     // 2.3.36: the cards are their own keyed items
-                    // now, not part of the header, with the same
-                    // finish animation as the sender: a card fades
-                    // out as its file lands, the rest glide to
-                    // their new place, and the received row fades
-                    // in below.
+                    // now, not part of the header, so the list
+                    // holds the scroll position by key while
+                    // files land above the Files list.
+                    // 2.3.37: no finish animation — cards appear
+                    // and vanish instantly, same as the sender.
                     if (phase == ReceivePhase.DOWNLOADING) {
                         if (activeDownloads.isNotEmpty()) {
                             items(activeDownloads.keys.sorted(), key = { "dl-$it" }) { idx ->
-                                ReceiveFileCard(
-                                    idx, fileCount, activeDownloads, null,
-                                    Modifier.animateItem(
-                                        fadeInSpec = tween(300),
-                                        fadeOutSpec = tween(300),
-                                        placementSpec = tween(350)
-                                    )
-                                )
+                                ReceiveFileCard(idx, fileCount, activeDownloads, null)
                             }
                         } else if (currentFile.isNotEmpty()) {
                             item(key = "dl-${currentFileIndex - 1}") {
                                 ReceiveFileCard(
                                     currentFileIndex - 1, fileCount, activeDownloads,
-                                    ActiveDownload(currentFileIndex - 1, currentFile, currentFileDownloaded, currentFileTotal),
-                                    Modifier.animateItem(
-                                        fadeInSpec = tween(300),
-                                        fadeOutSpec = tween(300),
-                                        placementSpec = tween(350)
-                                    )
+                                    ActiveDownload(currentFileIndex - 1, currentFile, currentFileDownloaded, currentFileTotal)
                                 )
                             }
                         }
@@ -1870,16 +1858,12 @@ fun ReceiveScreen(
                     // 2.2.52: lazy — only the rows on screen are
                     // composed, so a 736-file transfer does not
                     // compose 736 cards and thumbnails at once.
-                    // 2.3.36: keyed by path, each row fades in as
-                    // its file lands — the finish animation.
+                    // 2.3.36: keyed by path, so the scroll holds
+                    // still while rows land above the view.
+                    // 2.3.37: rows appear instantly, no fade.
                     items(receivedFiles, key = { "done-" + it.first }) { (path, size) ->
                         Card(
-                            onClick = { openReceivedFile(context, receiveDest, destDir, path) },
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = tween(300),
-                                fadeOutSpec = tween(300),
-                                placementSpec = tween(350)
-                            )
+                            onClick = { openReceivedFile(context, receiveDest, destDir, path) }
                         ) {
                             Row(
                                 Modifier.fillMaxWidth().padding(12.dp),

@@ -24,15 +24,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -339,12 +334,17 @@ fun stopSendSession(
 // 2.3.36: two shapes. A file that has started transferring
 // gets the normal card: "File X of N", the name, its progress
 // bar and bytes line. One of the next 2 files in line gets a
-// small card: just the muted name and size. When a small
-// card's file starts, the same card expands into the normal
-// one — padding, name size and color animate, and the label,
-// bar and bytes rows expand and fade in. The spacers live
-// inside the animated rows so a collapsed row takes no space
-// at all: small is 44dp tall, normal 120dp, like the mockup.
+// small card: just the muted name and size. Small is 44dp
+// tall, normal 120dp, like the mockup.
+// 2.3.37: no animation. The expand animated at first, then
+// calmer, and both were wrong at fast pace — too much motion
+// with many small files, then empty white gaps while cards
+// faded. Ilya's call: cards swap instantly. A small card
+// becomes the normal card the frame its file starts, and a
+// finished card is gone the frame it confirms. Instant swaps
+// plus the keyed list below are also what keeps the scroll
+// still: LazyColumn holds position by item key, so changes
+// above the Files list never push the view.
 @Composable
 fun SendFileCard(
     index: Int,
@@ -355,51 +355,33 @@ fun SendFileCard(
     modifier: Modifier = Modifier
 ) {
     val sent = sentByIndex[index] ?: 0L
-    val verticalPadding by animateDpAsState(
-        if (started) 16.dp else 12.dp, tween(450), label = "cardPadding"
-    )
-    val nameSize by animateFloatAsState(
-        if (started) 16f else 14f, tween(450), label = "nameSize"
-    )
-    val nameLineHeight by animateFloatAsState(
-        if (started) 24f else 20f, tween(450), label = "nameLineHeight"
-    )
-    val nameColor by animateColorAsState(
-        if (started) MaterialTheme.colorScheme.onSurface
-        else MaterialTheme.colorScheme.onSurfaceVariant,
-        tween(450), label = "nameColor"
-    )
     Card(modifier) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = verticalPadding)) {
-            AnimatedVisibility(
-                visible = started,
-                enter = expandVertically(tween(450)) + fadeIn(tween(300, delayMillis = 100)),
-                exit = shrinkVertically(tween(300)) + fadeOut(tween(200))
-            ) {
-                Column {
-                    Text(
-                        "File ${index + 1} of $totalFiles",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                }
+        Column(
+            Modifier.padding(
+                horizontal = 16.dp,
+                vertical = if (started) 16.dp else 12.dp
+            )
+        ) {
+            if (started) {
+                Text(
+                    "File ${index + 1} of $totalFiles",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     truncateMiddle(file.relativePath),
-                    fontSize = nameSize.sp,
-                    lineHeight = nameLineHeight.sp,
+                    fontSize = if (started) 16.sp else 14.sp,
+                    lineHeight = if (started) 24.sp else 20.sp,
                     fontWeight = if (started) FontWeight.Medium else FontWeight.Normal,
-                    color = nameColor,
+                    color = if (started) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     modifier = Modifier.weight(1f)
                 )
-                AnimatedVisibility(
-                    visible = !started,
-                    enter = expandHorizontally(tween(300)) + fadeIn(tween(300)),
-                    exit = shrinkHorizontally(tween(300)) + fadeOut(tween(200))
-                ) {
+                if (!started) {
                     Text(
                         formatSize(file.size),
                         style = MaterialTheme.typography.bodySmall,
@@ -407,24 +389,18 @@ fun SendFileCard(
                     )
                 }
             }
-            AnimatedVisibility(
-                visible = started && file.size > 0,
-                enter = expandVertically(tween(450)) + fadeIn(tween(300, delayMillis = 150)),
-                exit = shrinkVertically(tween(300)) + fadeOut(tween(200))
-            ) {
-                Column {
-                    Spacer(Modifier.height(8.dp))
-                    val filePct = (sent * 100 / file.size).coerceIn(0, 100)
-                    LinearProgressIndicator(
-                        progress = { (sent.toFloat() / file.size.toFloat()).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "${formatSize(sent)} of ${formatSize(file.size)} ($filePct%)",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
+            if (started && file.size > 0) {
+                Spacer(Modifier.height(8.dp))
+                val filePct = (sent * 100 / file.size).coerceIn(0, 100)
+                LinearProgressIndicator(
+                    progress = { (sent.toFloat() / file.size.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "${formatSize(sent)} of ${formatSize(file.size)} ($filePct%)",
+                    style = MaterialTheme.typography.bodyMedium
+                )
             }
         }
     }
@@ -1926,13 +1902,14 @@ fun SendScreen(
                 // on screen are composed at all.
                 // 2.3.36: only the transferring files and the
                 // next 2 in line get cards — normal cards for the
-                // transferring ones, small cards for the next 2,
-                // which expand into normal cards when they start.
+                // transferring ones, small cards for the next 2.
                 // Everything past the next 2 stays hidden until
                 // it moves up. Confirmed files are in the Files
-                // list below. Cards fade in and out and glide to
-                // their new place (animateItem), so a file
-                // finishing animates instead of popping.
+                // list below.
+                // 2.3.37: no finish animation — cards appear and
+                // vanish instantly. Every item is keyed, so the
+                // list holds the scroll position by key while
+                // files finish above the Files list.
                 val transferring = selected.indices.filter { it !in acked && it in startedIndices }
                 val upcoming = selected.indices.filter { it !in acked && it !in startedIndices }.take(2)
                 val activeCards = (transferring + upcoming).sorted()
@@ -1940,12 +1917,7 @@ fun SendScreen(
                     val current = selected.getOrNull(i) ?: return@items
                     SendFileCard(
                         i, selected.size, current, sentByIndex,
-                        started = i in startedIndices,
-                        modifier = Modifier.animateItem(
-                            fadeInSpec = tween(300),
-                            fadeOutSpec = tween(300),
-                            placementSpec = tween(350)
-                        )
+                        started = i in startedIndices
                     )
                 }
                 // 2.2.21: the "Files" heading separates the live
@@ -1964,17 +1936,12 @@ fun SendScreen(
                 // 1.0.22: the files the receiver confirmed, listed
                 // the same way the Receive screen lists what arrived.
                 // Lazy: only the rows on screen are composed.
-                // 2.3.36: keyed, and each row fades in as its file
-                // confirms — the finish animation.
+                // 2.3.36: keyed by file, so the scroll holds
+                // still while rows land above the view.
+                // 2.3.37: rows appear instantly, no fade.
                 items(acked.sorted(), key = { "done-$it" }) { i ->
                     val sent = selected.getOrNull(i) ?: return@items
-                    Card(
-                        Modifier.animateItem(
-                            fadeInSpec = tween(300),
-                            fadeOutSpec = tween(300),
-                            placementSpec = tween(350)
-                        )
-                    ) {
+                    Card {
                         Row(
                             Modifier.fillMaxWidth().padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
