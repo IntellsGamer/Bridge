@@ -17,6 +17,8 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -371,6 +373,20 @@ class ReceiveState {
     // files landed together. Reads in composition stay as they
     // are; snapshot reads are isolated.
     val activeDownloadsLock = Any()
+    // 2.3.40: snapshot map/list mutations must happen on the main
+    // thread. The 2.3.38 lock stopped concurrent-write corruption,
+    // but a snapshot map entry created by an IO thread's write is
+    // not visible to the composition snapshot, and reading it
+    // throws "Reading a state that was created after the snapshot
+    // was taken or in a snapshot that has not yet been applied" —
+    // the crash the 2.3.39 crash log caught on the Nokia G20
+    // (2026-12-12, main thread, during a frame). Plain state
+    // writes from IO are fine; map/list writes go through here.
+    private val mainHandler = Handler(Looper.getMainLooper())
+    fun postMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block()
+        else mainHandler.post(block)
+    }
     val reconnecting = mutableStateOf(false)
     val completedIndices = mutableSetOf<Int>()
     val disconnected = mutableStateOf(false)
@@ -782,16 +798,21 @@ fun ReceiveScreen(
         // service that is already running.
         TransferService.start(context, sending = false)
         var lastServicePushMs = 0L
+        // 2.3.40: per-file throttle for posting card progress to
+        // the main thread (see the progress callback).
+        val lastCardPostMs = java.util.concurrent.ConcurrentHashMap<Int, Long>()
         // 2.2.54: always start with a clean active-file list, fresh
         // or resume. A previous run's batch normally empties it via
         // awaitAll, but a cancelled run can leave a stale card, and
         // a resume would then show a ghost file that is not
         // downloading. The completed set and received list below are
         // the ones a resume must keep, not this.
-        synchronized(state.activeDownloadsLock) { activeDownloads.clear() }
+        state.postMain {
+            synchronized(state.activeDownloadsLock) { activeDownloads.clear() }
+            if (!resume) receivedFiles.clear()
+        }
         if (!resume) {
             completedIndices.clear()
-            receivedFiles.clear()
             downloadedBytes = 0L
             speedMeter.reset()
             speedText = ""
@@ -1116,8 +1137,25 @@ fun ReceiveScreen(
                                     // in try/catch, which swallowed
                                     // the collision instead of
                                     // preventing it.
-                                    synchronized(state.activeDownloadsLock) {
-                                        activeDownloads[index] = ActiveDownload(index, entry.path, downloaded, total)
+                                    // 2.3.40: and on the main thread
+                                    // (see postMain) — an IO-thread
+                                    // map write creates a snapshot
+                                    // record composition cannot read,
+                                    // which crashed the receiver on
+                                    // the Nokia G20. Throttled to
+                                    // ~20/s per file so the main
+                                    // queue is not flooded per chunk;
+                                    // 100% always goes through.
+                                    val postNow = System.currentTimeMillis()
+                                    val lastPost = lastCardPostMs[index] ?: 0L
+                                    if (downloaded >= total || postNow - lastPost >= 50) {
+                                        lastCardPostMs[index] = postNow
+                                        val card = ActiveDownload(index, entry.path, downloaded, total)
+                                        state.postMain {
+                                            synchronized(state.activeDownloadsLock) {
+                                                activeDownloads[index] = card
+                                            }
+                                        }
                                     }
                                     // 1.0.22 / 1.0.24: push the
                                     // foreground-service notification
@@ -1140,7 +1178,10 @@ fun ReceiveScreen(
                                 throw TransferClient.DownloadException("Hash mismatch for ${entry.path}")
                             }
                             inFlight.remove(index)
-                            synchronized(state.activeDownloadsLock) { activeDownloads.remove(index) }
+                            // 2.3.40: main thread (see postMain).
+                            state.postMain {
+                                synchronized(state.activeDownloadsLock) { activeDownloads.remove(index) }
+                            }
                             // 2.3.35: the file hit 100% and is
                             // verified — it moves to a checksumming
                             // slot now, freeing its downloading slot
@@ -1188,7 +1229,10 @@ fun ReceiveScreen(
                         }
                     }
                     inFlight.remove(index)
-                    synchronized(state.activeDownloadsLock) { activeDownloads.remove(index) }
+                    // 2.3.40: main thread (see postMain).
+                    state.postMain {
+                        synchronized(state.activeDownloadsLock) { activeDownloads.remove(index) }
+                    }
                     return FileOutcome.Failed(entry.path)
                 }
                 // Apply one file's outcome to the shared lists. Runs
@@ -1208,8 +1252,17 @@ fun ReceiveScreen(
                             // report a path that is already listed
                             // (same file twice in one manifest),
                             // so only list each path once.
-                            if (receivedFiles.none { it.first == outcome.savedPath }) {
-                                receivedFiles.add(outcome.savedPath to outcome.size)
+                            // 2.3.40: on the main thread (see
+                            // postMain) — this list is a snapshot
+                            // list and applyOutcome runs on IO.
+                            // The duplicate check runs inside the
+                            // post so it is atomic with the add.
+                            val donePath = outcome.savedPath
+                            val doneSize = outcome.size
+                            state.postMain {
+                                if (receivedFiles.none { it.first == donePath }) {
+                                    receivedFiles.add(donePath to doneSize)
+                                }
                             }
                             return true
                         }
