@@ -5,15 +5,15 @@ plugins {
 }
 
 android {
-    namespace = "com.aqua.bridge"
+    namespace = "dev.idebugger.bridge"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.aqua.bridge"
+        applicationId = "dev.idebugger.bridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 142
-        versionName = "2.3.40"
+        versionCode = 143
+        versionName = "2.3.41"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 2.2.45: ship ARM only. The ML Kit barcode native lib
         // (libbarhopper_v3.so) is ~6MB per ABI and x86/x86_64
