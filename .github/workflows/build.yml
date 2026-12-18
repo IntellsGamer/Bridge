@@ -59,8 +59,8 @@ jobs:
         # for the sandbox build farm. CI runners are normal machines,
         # so override both or the build crawls.
         run: >-
-          gradle --no-daemon --console=plain
-          -Dorg.gradle.workers.max=4
+          gradle --no-daemon --console=plain --max-workers=4
+          -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseG1GC"
           -Pkotlin.daemon.enabled=true
           testReleaseUnitTest assembleRelease
 
