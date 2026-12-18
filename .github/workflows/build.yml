@@ -16,6 +16,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -54,7 +55,14 @@ jobs:
           BRIDGE_KEYSTORE_PASSWORD: ${{ secrets.BRIDGE_KEYSTORE_PASSWORD }}
           BRIDGE_KEY_ALIAS: ${{ secrets.BRIDGE_KEY_ALIAS }}
           BRIDGE_KEY_PASSWORD: ${{ secrets.BRIDGE_KEY_PASSWORD }}
-        run: gradle --no-daemon testReleaseUnitTest assembleRelease
+        # gradle.properties pins workers.max=1 and no Kotlin daemon
+        # for the sandbox build farm. CI runners are normal machines,
+        # so override both or the build crawls.
+        run: >-
+          gradle --no-daemon --console=plain
+          -Dorg.gradle.workers.max=4
+          -Pkotlin.daemon.enabled=true
+          testReleaseUnitTest assembleRelease
 
       - name: Publish release
         env:
