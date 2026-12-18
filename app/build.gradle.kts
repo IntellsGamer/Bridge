@@ -1,8 +1,24 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.serialization)
 }
+
+// Release signing: credentials come from the environment (CI
+// secrets) or a gitignored keystore.properties next to this
+// project. They are never committed. Without a keystore the
+// release build falls back to debug signing so forks and CI
+// can still build; that APK installs fresh only, it cannot
+// update a properly signed install.
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun signingValue(env: String, prop: String): String? =
+    System.getenv(env) ?: keystoreProps.getProperty(prop)
+val releaseKeystore = rootProject.file("release.keystore")
 
 android {
     namespace = "dev.idebugger.bridge"
@@ -26,10 +42,10 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("../release.keystore")
-            storePassword = "***REMOVED***"
-            keyAlias = "bridge"
-            keyPassword = "***REMOVED***"
+            storeFile = releaseKeystore
+            storePassword = signingValue("BRIDGE_KEYSTORE_PASSWORD", "storePassword")
+            keyAlias = signingValue("BRIDGE_KEY_ALIAS", "keyAlias") ?: "bridge"
+            keyPassword = signingValue("BRIDGE_KEY_PASSWORD", "keyPassword")
         }
     }
 
@@ -41,7 +57,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (releaseKeystore.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false
