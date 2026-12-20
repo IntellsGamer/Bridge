@@ -364,7 +364,7 @@ class TransferServer(
 ) {
     // 1.0.9: DISCONNECTED means the receiver dropped mid-transfer.
     // The session stays alive so it can pair again and resume.
-    enum class State { WAITING, DOWNLOADING, DISCONNECTED, COMPLETED, FAILED, EXPIRED, CANCELLED }
+    enum class State { WAITING, DOWNLOADING, PAUSED, DISCONNECTED, COMPLETED, FAILED, EXPIRED, CANCELLED }
 
     private val _state = MutableStateFlow(State.WAITING)
     val state: StateFlow<State> = _state.asStateFlow()
@@ -474,6 +474,11 @@ class TransferServer(
     // ping runs on its own coroutine, so it keeps arriving during a
     // copy. A late request still flips the state back to DOWNLOADING,
     // so a slow receiver only gets a popup, not a lost transfer.
+    // 2.3.42: the receiver paused the transfer (manual pause, or
+    // it is making room). Paused is a state, not silence: the
+    // server stays up, the watchdogs stand down, and expiry keeps
+    // sliding while the receiver's keep-alive says paused.
+    @Volatile private var receiverPaused = false
     @Volatile var shownHost: String? = null
     @Volatile private var lastActivityMs = 0L
 
@@ -485,7 +490,7 @@ class TransferServer(
         lastActivityMs = System.currentTimeMillis()
         thread = Thread({
             while (!stopped.get()) {
-                if (!downloading && System.currentTimeMillis() > expiresAtMsMutable) {
+                if (!downloading && !receiverPaused && System.currentTimeMillis() > expiresAtMsMutable) {
                     _state.value = State.EXPIRED
                     stop()
                     break
@@ -495,7 +500,7 @@ class TransferServer(
                 // silence watchdog. A file that just finished leaves
                 // no active stream, so the 30s stream watchdog
                 // cannot see the drop; these two can.
-                if (_state.value == State.DOWNLOADING) {
+                if (_state.value == State.DOWNLOADING && !receiverPaused) {
                     val now = System.currentTimeMillis()
                     // 2.2.54: close every in-flight file stream when
                     // no chunk has arrived for 30s. A single stalled
@@ -554,6 +559,19 @@ class TransferServer(
         }, "bridge-transfer-server").also { it.isDaemon = true; it.start() }
     }
 
+    private fun setReceiverPaused(paused: Boolean) {
+        receiverPaused = paused
+        if (paused) {
+            if (_state.value == State.DOWNLOADING) _state.value = State.PAUSED
+            expiresAtMsMutable = System.currentTimeMillis() + 10 * 60 * 1000
+        } else {
+            lastChunkMs = System.currentTimeMillis()
+            lastActivityMs = lastChunkMs
+            expiresAtMsMutable = System.currentTimeMillis() + 10 * 60 * 1000
+            if (_state.value == State.PAUSED) _state.value = State.DOWNLOADING
+        }
+    }
+
     private fun handleClient(client: Socket) {
         // 2.3.0: tune the socket for throughput. Nagle's delayed
         // ack stalls small writes, and the default kernel buffers
@@ -593,7 +611,7 @@ class TransferServer(
             if (params["token"] != token) {
                 writeResponse(client, 404, "Not Found", ByteArray(0)); return
             }
-            if (!downloading && System.currentTimeMillis() > expiresAtMsMutable) {
+            if (!downloading && !receiverPaused && System.currentTimeMillis() > expiresAtMsMutable) {
                 _state.value = State.EXPIRED
                 writeResponse(client, 410, "Gone", ByteArray(0)); return
             }
@@ -619,7 +637,8 @@ class TransferServer(
                     // fetches the manifest to resume, and that
                     // means the transfer is not over — the 35s
                     // stop timer must not fire while it works.
-                    if (_state.value == State.WAITING || _state.value == State.DISCONNECTED || _state.value == State.COMPLETED) {
+                    if (_state.value == State.WAITING || _state.value == State.DISCONNECTED || _state.value == State.COMPLETED || _state.value == State.PAUSED) {
+                        receiverPaused = false
                         _state.value = State.DOWNLOADING
                     }
                     val manifest = PackageManifest(
@@ -740,6 +759,7 @@ class TransferServer(
                         writeResponse(client, 404, "Not Found", ByteArray(0)); return
                     }
                     servingIndex = index
+                    receiverPaused = false
                     downloading = true
                     expiresAtMsMutable = System.currentTimeMillis() + 10 * 60 * 1000
                     _state.value = State.DOWNLOADING
@@ -801,7 +821,17 @@ class TransferServer(
                 // knows it is still there and the receiver knows the
                 // sender still answers. lastActivityMs is already set
                 // for every request above, so this just answers.
-                "/ping" -> writeResponse(client, 200, "OK", "pong".toByteArray(Charsets.UTF_8))
+                "/ping" -> {
+                    // 2.3.42: the keep-alive carries the pause
+                    // state, so a lost /pause still lands within
+                    // 10s and the session never expires mid-pause.
+                    params["paused"]?.let { setReceiverPaused(it == "1") }
+                    writeResponse(client, 200, "OK", "pong".toByteArray(Charsets.UTF_8))
+                }
+                "/pause" -> {
+                    setReceiverPaused(params["state"] == "1")
+                    writeResponse(client, 200, "OK", ByteArray(0))
+                }
                 else -> writeResponse(client, 404, "Not Found", ByteArray(0))
             }
         } catch (e: IOException) {
@@ -825,7 +855,7 @@ class TransferServer(
             _sentByIndexFlow.value = synchronized(progressLock) { sentByIndex.toMap() }
             if (activeFileClients.isEmpty()) {
                 downloading = false
-                if (_state.value == State.DOWNLOADING) {
+                if (_state.value == State.DOWNLOADING && !receiverPaused) {
                     _state.value = State.DISCONNECTED
                 }
             }
@@ -889,6 +919,10 @@ class TransferServer(
 
 object TransferClient {
     class DownloadException(message: String) : Exception(message)
+    // 2.3.42: free space hit the headroom floor mid-file. Not a
+    // connection problem: no retries, the .part is kept, and the
+    // transfer stops with a storage error the user can act on.
+    class StorageFullException(message: String) : Exception(message)
 
     // 1.0.21: the connection of the file being downloaded right now,
     // so Cancel can abort it at once instead of waiting for the read
@@ -906,9 +940,13 @@ object TransferClient {
         descriptor: TransferDescriptor,
         path: String,
         connectTimeoutMs: Int = 5_000,
-        network: Network? = null
+        network: Network? = null,
+        ignoreExpiry: Boolean = false
     ): java.net.HttpURLConnection {
-        if (System.currentTimeMillis() > descriptor.expiresAt) {
+        // 2.3.42: ping/pause ignore the QR expiry. A long pause
+        // outlives it by design; the sender slides its own expiry
+        // while paused, and these calls are how it knows to.
+        if (!ignoreExpiry && System.currentTimeMillis() > descriptor.expiresAt) {
             throw DownloadException("This transfer session has expired")
         }
         val url = java.net.URL("http://${descriptor.host}:${descriptor.port}$path")
@@ -1019,13 +1057,24 @@ object TransferClient {
      * sends every 10s while a transfer is running, so both sides
      * know the other is still there. Returns true only on HTTP 200.
      * Never throws; a failure is just a missed ping. */
-    fun ping(descriptor: TransferDescriptor, network: Network? = null): Boolean {
+    fun ping(descriptor: TransferDescriptor, network: Network? = null, paused: Boolean = false): Boolean {
         return try {
-            val connection = get(descriptor, "/ping?token=${descriptor.token}", connectTimeoutMs = 5_000, network = network)
+            val connection = get(descriptor, "/ping?token=${descriptor.token}&paused=${if (paused) 1 else 0}", connectTimeoutMs = 5_000, network = network, ignoreExpiry = true)
             try { connection.responseCode == 200 } catch (_: Exception) { false } finally { connection.disconnect() }
         } catch (_: Exception) {
             false
         }
+    }
+
+    /** 2.3.42: tell the sender the receiver paused or resumed, so
+     * it holds the session open instead of reading silence as a
+     * disconnect. Best-effort: the keep-alive ping carries the
+     * same state every 10s, and an old sender just 404s. */
+    fun pause(descriptor: TransferDescriptor, paused: Boolean, network: Network? = null) {
+        try {
+            val connection = get(descriptor, "/pause?token=${descriptor.token}&state=${if (paused) 1 else 0}", connectTimeoutMs = 5_000, network = network, ignoreExpiry = true)
+            try { connection.responseCode } catch (_: Exception) { } finally { connection.disconnect() }
+        } catch (_: Exception) { }
     }
 
     /** Download one file, streaming it straight into [output] and
@@ -1039,9 +1088,13 @@ object TransferClient {
         index: Int,
         output: java.io.OutputStream,
         network: Network? = null,
+        // 2.3.42: while this returns true the stream holds still:
+        // no reads, the socket stays open, the sender's write
+        // blocks in its buffers. Checked between chunks.
+        pauseGate: () -> Boolean = { false },
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): String {
-        return downloadToStream(descriptor, index, output, network, onProgress)
+        return downloadToStream(descriptor, index, output, network, pauseGate, onProgress)
     }
 
     private fun downloadToStream(
@@ -1049,6 +1102,7 @@ object TransferClient {
         index: Int,
         output: java.io.OutputStream,
         network: Network?,
+        pauseGate: () -> Boolean,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): String {
         val connection = get(descriptor, "/file?token=${descriptor.token}&i=$index", network = network)
@@ -1065,7 +1119,14 @@ object TransferClient {
             val buf = ByteArray(IO_BUFFER_SIZE)
             connection.inputStream.use { input ->
                 var n: Int
-                while (input.read(buf).also { n = it } != -1) {
+                while (true) {
+                    // 2.3.42: pause holds the stream between
+                    // chunks. Cancel breaks the hold through
+                    // cancelActive disconnecting, and the gate
+                    // itself opens on cancel (caller-side).
+                    while (pauseGate()) Thread.sleep(200)
+                    n = input.read(buf)
+                    if (n == -1) break
                     hash.update(buf, 0, n)
                     output.write(buf, 0, n)
                     downloaded += n

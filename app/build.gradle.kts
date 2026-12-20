@@ -28,8 +28,8 @@ android {
         applicationId = "dev.idebugger.bridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 143
-        versionName = "2.3.41"
+        versionCode = 144
+        versionName = "2.3.42"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 2.2.45: ship ARM only. The ML Kit barcode native lib
         // (libbarhopper_v3.so) is ~6MB per ABI and x86/x86_64

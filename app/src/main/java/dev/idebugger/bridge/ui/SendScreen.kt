@@ -237,6 +237,8 @@ class SendState {
     // its own index recomposes only when that file moves.
     val sentByIndex = mutableStateMapOf<Int, Long>()
     val acked = mutableStateOf<Set<Int>>(emptySet())
+    // 2.3.42: the receiver paused; the session is held open.
+    val receiverPaused = mutableStateOf(false)
     // 2.3.36: which files have started transferring (bytes in
     // flight, or 100% awaiting ack) — the key set of sentByIndex,
     // kept as its own state so the card list recomposes only when
@@ -1676,8 +1678,18 @@ fun SendScreen(
                     // stop reads state.pendingStopJob).
                     srv.state.collect { srvState ->
                         when (srvState) {
+                            TransferServer.State.PAUSED -> {
+                                // 2.3.42: receiver paused. Stay on
+                                // the transfer screen, server held
+                                // open, no disconnect dialog.
+                                phase = SendPhase.DOWNLOADING
+                                state.receiverPaused.value = true
+                                disconnected = false
+                                showDisconnectDialog = false
+                            }
                             TransferServer.State.DOWNLOADING -> {
                                 phase = SendPhase.DOWNLOADING
+                                state.receiverPaused.value = false
                                 disconnected = false
                                 showDisconnectDialog = false
                                 showQrAgain = false
@@ -1846,7 +1858,7 @@ fun SendScreen(
                 // mid-scroll in the Files section.
                 item(key = "header") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Sending…", style = MaterialTheme.typography.headlineMedium)
+                Text(if (state.receiverPaused.value) "Paused by receiver" else "Sending…", style = MaterialTheme.typography.headlineMedium)
                 Text(
                     when (mode) {
                         DirectMode.HOTSPOT -> "Direct connection • Hotspot"

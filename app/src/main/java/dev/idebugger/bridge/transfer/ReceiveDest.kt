@@ -72,6 +72,10 @@ sealed interface ReceiveDest {
     /** A plain File for the thumbnail loader, or null when this
      * destination has none (a tree). */
     fun thumbnailFile(relativePath: String): File?
+    /** 2.3.42: free bytes on the volume this destination lives
+     * on, or null when it cannot be known (some SAF trees).
+     * Null means "do not block on storage", never zero. */
+    fun freeSpaceBytes(): Long?
 }
 
 /** How much space the received files take. [oldBytes] and
@@ -87,6 +91,12 @@ data class StorageInfo(
 /** Plain File I/O, for folders on the phone's own storage. */
 class FileDest(val base: File) : ReceiveDest {
     override val displayPath: String get() = base.absolutePath
+
+    override fun freeSpaceBytes(): Long? {
+        var dir: File? = base
+        while (dir != null && !dir.exists()) dir = dir.parentFile
+        return dir?.usableSpace?.takeIf { it >= 0 }
+    }
 
     override fun senderDir(senderName: String?): ReceiveDest {
         val clean = senderName?.takeIf { it.isNotBlank() }?.let { sanitizeFolderName(it) }
@@ -182,7 +192,9 @@ class FileDest(val base: File) : ReceiveDest {
             }
         } catch (e: Exception) {
             // The download itself failed; the part is incomplete.
-            part.delete()
+            // 2.3.42: except storage-full, where the part is the
+            // resume point once the user makes room, so it stays.
+            if (e !is TransferClient.StorageFullException) part.delete()
             throw e
         }
     }
@@ -253,6 +265,23 @@ class TreeDest(
         if (clean == null) return this
         val dir = findOrCreateDir(root, clean) ?: return this
         return TreeDest(context, treeUri, dir, "$displayPath/$clean")
+    }
+
+    override fun freeSpaceBytes(): Long? {
+        // Best effort: match the tree's volume id to a storage
+        // volume and read its directory. Unknown stays null.
+        return try {
+            val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+            val volumeId = docId.substringBefore(":")
+            val sm = context.getSystemService(android.os.storage.StorageManager::class.java)
+            val volume = sm?.storageVolumes?.firstOrNull {
+                (it.uuid ?: "primary").equals(volumeId, ignoreCase = true) ||
+                    (volumeId == "primary" && it.isPrimary)
+            }
+            volume?.directory?.usableSpace?.takeIf { it >= 0 }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Walk to the parent directory of [relativePath], creating
@@ -383,7 +412,10 @@ class TreeDest(
             }
         } catch (e: Exception) {
             // The download itself failed; the part is incomplete.
-            try { doc.delete() } catch (_: Exception) { }
+            // 2.3.42: storage-full keeps it as the resume point.
+            if (e !is TransferClient.StorageFullException) {
+                try { doc.delete() } catch (_: Exception) { }
+            }
             throw e
         }
     }

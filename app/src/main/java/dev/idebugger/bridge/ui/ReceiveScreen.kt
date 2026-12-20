@@ -127,6 +127,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -304,7 +305,26 @@ sealed interface FileOutcome {
     data class Done(val savedPath: String, val size: Long) : FileOutcome
     data class Failed(val path: String) : FileOutcome
     data class Rejected(val path: String) : FileOutcome
+    // 2.3.42: free space hit the headroom floor. Stops the
+    // transfer like Failed, but the message is storage, the
+    // .part stays, and pairing again after making room resumes.
+    data class StorageFull(val path: String) : FileOutcome
 }
+
+// 2.3.42: the pre-transfer storage warning. The download
+// coroutine parks on [decision] until the user picks Continue
+// anyway or Cancel in the dialog.
+// 2.3.42: warn when what remains does not fit above the
+// headroom floor. Unknown free space never warns.
+fun storageWarningNeeded(remainingBytes: Long, freeBytes: Long?, headroomBytes: Long): Boolean =
+    freeBytes != null && remainingBytes > freeBytes - headroomBytes
+
+class StorageWarning(
+    val neededBytes: Long,
+    val freeBytes: Long,
+    val headroomBytes: Long,
+    val decision: kotlinx.coroutines.CompletableDeferred<Boolean>
+)
 
 // 2.2.54: the next batch of file indices to download together.
 // Small files go up to 3 at a time (the downloading cap); a large
@@ -402,6 +422,15 @@ class ReceiveState {
     // progress bar. Lives in the holder, so it survives a tab
     // switch mid-transfer, like the rest of the session.
     val speedText = mutableStateOf("")
+    // 2.3.42: manual pause. pauseRequested is read from IO
+    // threads (the stream gate, the window fill); paused is the
+    // UI copy. The sender is told over /pause and every ping.
+    val paused = mutableStateOf(false)
+    val pauseRequested = AtomicBoolean(false)
+    val storageWarning = mutableStateOf<StorageWarning?>(null)
+    // 2.3.42: custom disconnect-dialog text (storage-full uses
+    // the same Pair again / Scan new QR / Cancel choices).
+    val disconnectMessage = mutableStateOf<String?>(null)
     val resumeWithNewQr = mutableStateOf(false)
     val resumeSession = mutableStateOf<String?>(null)
     // 2.2.15: when this receive first started downloading, for the
@@ -466,6 +495,9 @@ fun ReceiveScreen(
     var disconnected by state.disconnected
     var showDisconnectDialog by state.showDisconnectDialog
     val downloadCancelled = state.downloadCancelled
+    var paused by state.paused
+    var storageWarning by state.storageWarning
+    var disconnectMessage by state.disconnectMessage
     // 1.0.24: live speed and ETA. The meter is local (its samples
     // are only for the current download), the text lives in the
     // holder so the screen can read it.
@@ -793,6 +825,9 @@ fun ReceiveScreen(
         disconnected = false
         showDisconnectDialog = false
         downloadCancelled.set(false)
+        state.pauseRequested.set(false)
+        paused = false
+        disconnectMessage = null
         // 1.0.22: keep the transfer alive in the background, with a
         // progress notification. Idempotent: a resume reuses the
         // service that is already running.
@@ -997,6 +1032,44 @@ fun ReceiveScreen(
                     val done = desc.doneCount.coerceIn(0, manifest.files.size)
                     for (i in 0 until done) completedIndices.add(i)
                 }
+                // 2.3.42: storage precheck. Remaining bytes vs
+                // free space minus the headroom floor. Not a
+                // hard refusal: the user can continue anyway and
+                // take what fits, then make room and resume. The
+                // floor is still enforced mid-transfer either way.
+                // Deduped files already on disk count as remaining
+                // here (worst case), so the warning can only be
+                // early, never late. Unknown free space (some SAF
+                // trees) skips the warning; the floor check also
+                // skips, and a real ENOSPC still stops cleanly.
+                val headroomBytes = loadHeadroomMb(context).toLong() * 1024 * 1024
+                val remainingBytes = manifest.files.indices
+                    .filter { it !in completedIndices }
+                    .sumOf { manifest.files[it].size }
+                val freeNow = dest.freeSpaceBytes()
+                if (storageWarningNeeded(remainingBytes, freeNow, headroomBytes)) {
+                    val warning = StorageWarning(
+                        remainingBytes, freeNow ?: 0L, headroomBytes,
+                        kotlinx.coroutines.CompletableDeferred()
+                    )
+                    withContext(Dispatchers.Main) {
+                        phase = ReceivePhase.DOWNLOADING
+                        storageWarning = warning
+                    }
+                    val goAhead = warning.decision.await()
+                    withContext(Dispatchers.Main) { storageWarning = null }
+                    if (!goAhead) {
+                        downloadCancelled.set(true)
+                        withContext(Dispatchers.Main) {
+                            phase = ReceivePhase.SCANNING
+                            descriptor = null
+                            joiner.release()
+                            p2pClient.release()
+                            TransferService.stop(context)
+                        }
+                        return@launch
+                    }
+                }
                 // Re-ack everything already saved, so the sender
                 // learns about files whose ack was lost with the
                 // connection, and can tell when the transfer is done.
@@ -1024,11 +1097,12 @@ fun ReceiveScreen(
                 val keepAliveJob = launch {
                     while (true) {
                         delay(10_000)
-                        val ok = TransferClient.ping(workingDesc, network = downloadNet())
+                        val ok = TransferClient.ping(workingDesc, network = downloadNet(), paused = state.pauseRequested.get())
                         if (ok) keepAliveFailures.set(0) else keepAliveFailures.incrementAndGet()
                     }
                 }
                 var disconnectedMidway = false
+                var storageFailed = false
                 // 1.0.14: drop temp files left by earlier transfers.
                 // A failed move used to leave the whole download in
                 // the cache, so the 3 GB that never landed is still
@@ -1114,8 +1188,27 @@ fun ReceiveScreen(
                             // destination. The bytes land in a ".part"
                             // file and are renamed to the final name
                             // only when the hash checks out.
+                            // 2.3.42: storage floor, checked about
+                            // once a second per file from the
+                            // progress callback. Throwing here
+                            // stops the stream mid-file; the .part
+                            // is kept as the resume point.
+                            var lastSpaceCheckMs = 0L
                             val ok = dest.streamFile(savedPath, entry.xxhash) { output ->
-                                TransferClient.downloadFileToStream(workingDesc, index, output, network = downloadNet()) { downloaded, total ->
+                                TransferClient.downloadFileToStream(
+                                    workingDesc, index, output, network = downloadNet(),
+                                    pauseGate = { state.pauseRequested.get() && !downloadCancelled.get() }
+                                ) { downloaded, total ->
+                                    val spaceNow = System.currentTimeMillis()
+                                    if (headroomBytes > 0 && spaceNow - lastSpaceCheckMs >= 1000) {
+                                        lastSpaceCheckMs = spaceNow
+                                        val free = dest.freeSpaceBytes()
+                                        if (free != null && free < headroomBytes) {
+                                            throw TransferClient.StorageFullException(
+                                                "Storage full: ${formatSize(free)} free, below the ${formatSize(headroomBytes)} headroom"
+                                            )
+                                        }
+                                    }
                                     inFlight[index] = downloaded
                                     val overall = totalDownloaded.get() + inFlight.values.sum()
                                     downloadedBytes = overall
@@ -1209,7 +1302,31 @@ fun ReceiveScreen(
                                 }
                             }
                             return FileOutcome.Done(savedPath, entry.size)
+                        } catch (e: TransferClient.StorageFullException) {
+                            // 2.3.42: no retries against a full
+                            // disk. Stop the whole transfer with a
+                            // storage outcome; pairing again after
+                            // making room resumes from the .part.
+                            inFlight.remove(index)
+                            state.postMain {
+                                synchronized(state.activeDownloadsLock) { activeDownloads.remove(index) }
+                            }
+                            return FileOutcome.StorageFull(entry.path)
                         } catch (e: Exception) {
+                            // 2.3.42: a real ENOSPC (headroom off,
+                            // or free space unknowable on this
+                            // destination) is storage too, not a
+                            // connection blip to retry three times.
+                            if (e is java.io.IOException &&
+                                (e.message?.contains("No space", ignoreCase = true) == true ||
+                                    e.cause?.message?.contains("No space", ignoreCase = true) == true)
+                            ) {
+                                inFlight.remove(index)
+                                state.postMain {
+                                    synchronized(state.activeDownloadsLock) { activeDownloads.remove(index) }
+                                }
+                                return FileOutcome.StorageFull(entry.path)
+                            }
                             // A failed attempt can mean the network
                             // is gone, not just a blip. The tablet
                             // drops the no-internet hotspot and falls
@@ -1269,6 +1386,10 @@ fun ReceiveScreen(
                         is FileOutcome.Rejected -> {
                             failedList.add(outcome.path)
                             return true
+                        }
+                        is FileOutcome.StorageFull -> {
+                            storageFailed = true
+                            return false
                         }
                         is FileOutcome.Failed -> return false
                     }
@@ -1354,7 +1475,11 @@ fun ReceiveScreen(
                     // to clear before starting the next download.
                     // The big-file rules read the downloading set
                     // too: a checksumming file uses no bandwidth.
-                    while (downloading.size < MAX_DOWNLOADING && pending.isNotEmpty()) {
+                    // 2.3.42: paused fills no new slots. Running
+                    // streams hold in their pause gate; when the
+                    // last one lands, the loop waits below instead
+                    // of breaking on an empty running set.
+                    while (!state.pauseRequested.get() && downloading.size < MAX_DOWNLOADING && pending.isNotEmpty()) {
                         val next = pending.first()
                         val bigDownloading = downloading.any { manifest.files[it].size >= SMALL_FILE_MAX_BYTES }
                         if (manifest.files[next].size >= SMALL_FILE_MAX_BYTES) {
@@ -1370,7 +1495,13 @@ fun ReceiveScreen(
                         downloading.add(next)
                         running[next] = async { downloadOneFile(next, manifest.files[next]) }
                     }
-                    if (running.isEmpty()) break
+                    if (running.isEmpty()) {
+                        if (state.pauseRequested.get() && pending.isNotEmpty() && !downloadCancelled.get()) {
+                            delay(300)
+                            continue
+                        }
+                        break
+                    }
                     // The single-file display follows the earliest
                     // file still downloading.
                     withContext(Dispatchers.Main) {
@@ -1411,6 +1542,10 @@ fun ReceiveScreen(
                         downloadedChannel.onReceive { index ->
                             downloading.remove(index)
                         }
+                        // 2.3.42: wake once a second so cancel and
+                        // keep-alive are re-checked even while
+                        // every stream is held by the pause gate.
+                        onTimeout(1000) { }
                     }
                     if (disconnectedMidway) break
                     downloadedBytes = totalDownloaded.get() + inFlight.values.sum()
@@ -1435,7 +1570,7 @@ fun ReceiveScreen(
                 // released only after /done goes out, so it is not
                 // lost.
                 keepAliveJob.cancel()
-                val allDone = !disconnectedMidway && !downloadCancelled.get()
+                val allDone = !disconnectedMidway && !storageFailed && !downloadCancelled.get()
                 if (allDone) {
                     // 2.2.64: no final ack drain any more. Each file
                     // is already acked the moment it lands (in
@@ -1479,14 +1614,24 @@ fun ReceiveScreen(
                         joiner.release()
                         p2pClient.release()
                         TransferService.stop(context)
-                    } else if (disconnectedMidway) {
+                    } else if (disconnectedMidway || storageFailed) {
                         // Stay on the transfer screen, pop up the
                         // choice: pair again and resume, or cancel.
                         // The service keeps running so the resume
                         // works; the notification shows it is waiting.
+                        // 2.3.42: storage-full lands here too, with
+                        // its own message: make room, pair again,
+                        // and it resumes from what already landed.
                         disconnected = true
                         showDisconnectDialog = true
-                        TransferService.update(context, downloadedBytes, totalBytes, "Waiting to reconnect…")
+                        if (storageFailed) {
+                            disconnectMessage =
+                                "Storage full. Free space dropped below your ${formatSize(headroomBytes)} headroom, so receiving stopped before the phone filled up. " +
+                                "Move or delete some files, then pair again to resume from where it stopped."
+                            TransferService.update(context, downloadedBytes, totalBytes, "Storage full — make room, then pair again")
+                        } else {
+                            TransferService.update(context, downloadedBytes, totalBytes, "Waiting to reconnect…")
+                        }
                     } else {
                         imported = importedList
                         failedFiles = failedList
@@ -1803,7 +1948,7 @@ fun ReceiveScreen(
                     // user's place, even mid-scroll in Files.
                     item(key = "header") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (phase == ReceivePhase.DONE) "Done" else "Receiving…", style = MaterialTheme.typography.headlineMedium)
+                    Text(if (phase == ReceivePhase.DONE) "Done" else if (paused) "Paused" else "Receiving…", style = MaterialTheme.typography.headlineMedium)
                     descriptor?.let {
                         val transport = when (DirectMode.fromWire(it.mode)) {
                             DirectMode.P2P -> "Wi-Fi Direct"
@@ -1990,15 +2135,41 @@ fun ReceiveScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Done") }
                 } else {
-                    OutlinedButton(
-                        onClick = {
-                            downloadCancelled.set(true)
-                            TransferClient.cancelActive()
-                            joiner.release()
-                            p2pClient.release()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Cancel transfer") }
+                    // 2.3.42: manual pause/resume. The sender is
+                    // told at once and on every keep-alive, so it
+                    // holds the session instead of disconnecting.
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val nowPaused = !state.pauseRequested.get()
+                                state.pauseRequested.set(nowPaused)
+                                paused = nowPaused
+                                if (nowPaused) speedText = ""
+                                val descNow = descriptor
+                                if (descNow != null) {
+                                    val netNow = joiner.joinedNetwork()
+                                    scope.launch(Dispatchers.IO) {
+                                        TransferClient.pause(descNow, nowPaused, network = netNow)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (paused) "Resume" else "Pause") }
+                        OutlinedButton(
+                            onClick = {
+                                downloadCancelled.set(true)
+                                state.pauseRequested.set(false)
+                                paused = false
+                                TransferClient.cancelActive()
+                                joiner.release()
+                                p2pClient.release()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Cancel transfer") }
+                    }
                 }
             }
         } else {
@@ -2284,6 +2455,30 @@ fun ReceiveScreen(
         } // else: scanner layout
     }
 
+    // 2.3.42: not enough space for this transfer. Continue
+    // anyway takes what fits and stops at the headroom floor
+    // with a storage error; Cancel stops before any byte moves.
+    storageWarning?.let { warning ->
+        Dialog(onDismissRequest = { warning.decision.complete(false) }) {
+            Card {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Not enough space", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "This transfer needs ${formatSize(warning.neededBytes)}, but only ${formatSize(warning.freeBytes)} is free" +
+                            if (warning.headroomBytes > 0) " and receiving keeps ${formatSize(warning.headroomBytes)} of headroom." else ".",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        "Continue anyway and it will receive what fits, then stop with a storage error. Make room and pair again to resume from where it stopped.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Button(onClick = { warning.decision.complete(true) }) { Text("Continue anyway") }
+                    OutlinedButton(onClick = { warning.decision.complete(false) }) { Text("Cancel") }
+                }
+            }
+        }
+    }
+
     // 1.0.9: a disconnect does not bounce back to the scanner. It
     // pops up here, with Pair again to resume or Cancel to stop.
     if (showDisconnectDialog && disconnected) {
@@ -2295,13 +2490,14 @@ fun ReceiveScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Connection lost", style = MaterialTheme.typography.titleMedium)
+                        Text(if (disconnectMessage != null) "Storage full" else "Connection lost", style = MaterialTheme.typography.titleMedium)
                         IconButton(onClick = { showDisconnectDialog = false }) {
                             Icon(Icons.Filled.Close, contentDescription = "Close")
                         }
                     }
                     Text(
-                        "The sender disconnected. Pair again to retry the same connection, scan the sender's new QR to resume from where it stopped, or cancel to go back.",
+                        disconnectMessage
+                            ?: "The sender disconnected. Pair again to retry the same connection, scan the sender's new QR to resume from where it stopped, or cancel to go back.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Button(onClick = {

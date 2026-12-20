@@ -99,6 +99,18 @@ fun loadThemeMode(context: Context): ThemeMode {
     }
 }
 
+// 2.3.42: storage headroom. Receiving stops with a storage
+// error before free space drops below this, so a big transfer
+// never floods the phone. Default 200 MB.
+fun loadHeadroomMb(context: Context): Int =
+    context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE)
+        .getInt("storage_headroom_mb", 200)
+
+fun saveHeadroomMb(context: Context, mb: Int) {
+    context.getSharedPreferences("bridge_prefs", Context.MODE_PRIVATE).edit()
+        .putInt("storage_headroom_mb", mb).apply()
+}
+
 fun saveThemeMode(context: Context, mode: ThemeMode) {
     val wire = when (mode) {
         ThemeMode.LIGHT -> "light"
@@ -120,6 +132,7 @@ fun SettingsScreen(
     var receiveLocation by remember { mutableStateOf(ReceiveLocation.displayPath(context)) }
     var mode by remember { mutableStateOf(loadDefaultTransferMode(context)) }
     var theme by remember { mutableStateOf(loadThemeMode(context)) }
+    var headroomMb by remember { mutableStateOf(loadHeadroomMb(context)) }
     var showClearDialog by remember { mutableStateOf(false) }
     // 2.3.39: the last recorded crash, if any. Written by the
     // uncaught-exception handler at crash time; shown here so a
@@ -217,6 +230,31 @@ fun SettingsScreen(
                 }
                 TextButton(onClick = { showLocationDialog = true }) {
                     Text("Change", color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Column {
+                Text(
+                    text = "Keep free space above",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp)
+                )
+                Text(
+                    text = "Receiving stops with an error before free space drops below this, so a big transfer never fills the phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                )
+                for (mb in listOf(0, 100, 200, 500, 1000)) {
+                    ModeRow(
+                        label = if (mb == 0) "Off" else "$mb MB",
+                        description = if (mb == 200) "Recommended" else "",
+                        selected = headroomMb == mb,
+                        onClick = {
+                            headroomMb = mb
+                            saveHeadroomMb(context, mb)
+                        }
+                    )
                 }
             }
         }
