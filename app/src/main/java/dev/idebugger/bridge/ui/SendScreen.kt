@@ -1592,6 +1592,9 @@ fun SendScreen(
                     }
                     item.copy(xxhash = hash)
                 }
+                // 2.3.46: cancel during hashing must not start
+                // the server/hotspot/QR afterwards.
+                if (prepareCancelled.get()) throw CancellationException("Verify cancelled")
                 withContext(Dispatchers.Main) { onSelectedChange(hashed) }
                 totalBytes = total
                 sentBytes = 0L
@@ -1615,6 +1618,7 @@ fun SendScreen(
                 // 1.0.23: the receiver files this transfer under
                 // Downloads/Bridge/<this device's name>.
                 srv.senderName = senderDeviceName(context)
+                if (prepareCancelled.get()) throw CancellationException("Verify cancelled")
                 srv.start()
                 server = srv
                 val (descriptor, directError) = if (windows) {

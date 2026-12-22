@@ -30,6 +30,9 @@ class BridgeCryptoTest {
         assertTrue(BridgeCrypto.verifyAuth(key, "/manifest", header, seen))
         assertFalse(BridgeCrypto.verifyAuth(key, "/manifest", header, seen))
         assertFalse(BridgeCrypto.verifyAuth(key, "/file", BridgeCrypto.authHeader(key, "/manifest"), seen))
+        // Query tampering breaks the MAC.
+        assertFalse(BridgeCrypto.verifyAuth(key, "/ack?i=99",
+            BridgeCrypto.authHeader(key, "/ack?i=1"), seen))
     }
     @Test fun wrongKeyRejected() {
         val key = BridgeCrypto.keyBytes(BridgeCrypto.newKey())!!

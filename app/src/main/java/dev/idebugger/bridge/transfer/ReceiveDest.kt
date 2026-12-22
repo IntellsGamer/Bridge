@@ -148,6 +148,11 @@ class FileDest(val base: File) : ReceiveDest {
         val part = File(base, "$relativePath.part")
         val out = File(base, relativePath)
         out.parentFile?.mkdirs()
+        // 2.3.46: a pre-planted symlink at the .part path would
+        // append the download into its target. Remove the link
+        // itself, never follow it. Same for the final name.
+        if (java.nio.file.Files.isSymbolicLink(part.toPath())) part.delete()
+        if (java.nio.file.Files.isSymbolicLink(out.toPath())) out.delete()
         // Recovery: a previous attempt may have left a complete,
         // valid part (the download finished but the rename failed).
         // If its hash matches, rename it and return — no
@@ -194,6 +199,7 @@ class FileDest(val base: File) : ReceiveDest {
                         // existing final file.
                         val expected = part.length()
                         val tmp = File(out.parentFile, out.name + ".bridge-tmp")
+                        if (java.nio.file.Files.isSymbolicLink(tmp.toPath())) tmp.delete()
                         part.inputStream().use { input ->
                             tmp.outputStream().use { output ->
                                 input.copyTo(output, 1024 * 1024)

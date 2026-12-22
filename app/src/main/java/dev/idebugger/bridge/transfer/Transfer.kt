@@ -671,8 +671,11 @@ class TransferServer(
             // the token on the wire, so there is nothing to sniff.
             val authHeader = headers[BridgeCrypto.AUTH_HEADER.lowercase()]
             val v2 = sessionKey != null && authHeader != null
-            val authed = if (v2) {
-                BridgeCrypto.verifyAuth(sessionKey!!, path, authHeader, seenNonces)
+            // 2.3.46: no downgrade. A sender with a session key
+            // accepts v2 HMAC only; the legacy token path exists
+            // solely for senders created without a key.
+            val authed = if (sessionKey != null) {
+                v2 && BridgeCrypto.verifyAuth(sessionKey!!, rawPath, authHeader, seenNonces)
             } else {
                 params["token"] == token
             }
@@ -1088,7 +1091,7 @@ object TransferClient {
         BridgeCrypto.keyBytes(descriptor.key)?.let { key ->
             connection.setRequestProperty(
                 BridgeCrypto.AUTH_HEADER,
-                BridgeCrypto.authHeader(key, path.substringBefore("?"))
+                BridgeCrypto.authHeader(key, path)
             )
         }
         return connection
@@ -1281,6 +1284,10 @@ object TransferClient {
             if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
             val encrypted = connection.getHeaderField("X-Bridge-Encrypted") == "1"
             val key = BridgeCrypto.keyBytes(descriptor.key)
+            // 2.3.46: encryption is decided by the QR key, not
+            // by an unauthenticated response header. A spoofed
+            // plaintext stream is rejected, not accepted.
+            if (key != null && !encrypted) throw DownloadException("Sender did not encrypt; refusing plaintext")
             if (encrypted && key == null) throw DownloadException("Encrypted stream without a session key")
             val total = (connection.contentLengthLong.takeIf { it > 0 } ?: 0L) + resumeOffset
             var downloaded = resumeOffset

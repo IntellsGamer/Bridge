@@ -425,6 +425,9 @@ class ReceiveState {
     val disconnected = mutableStateOf(false)
     val showDisconnectDialog = mutableStateOf(false)
     val downloadCancelled = AtomicBoolean(false)
+    // 2.3.46: the running download job, so Cancel can join it
+    // before the scanner reopens (rescan race).
+    @Volatile var downloadJob: kotlinx.coroutines.Job? = null
     // 1.0.17: the files already received, as (path, size), so the
     // transfer screen can list them as they land, like the Send
     // page lists the files to send. A state list, so each arrival
@@ -891,7 +894,8 @@ fun ReceiveScreen(
             state.transferStartMs = System.currentTimeMillis()
         }
         status = if (resume) "Reconnecting to sender…" else "Connecting to sender…"
-        scope.launch(Dispatchers.IO) {
+        state.downloadJob?.cancel()
+        state.downloadJob = scope.launch(Dispatchers.IO) {
             try {
                 // 2.2.6: in P2P client mode the group is the phone's
                 // active Wi-Fi, so the download uses plain connections
@@ -2203,8 +2207,19 @@ fun ReceiveScreen(
                                 state.pauseRequested.set(false)
                                 paused = false
                                 TransferClient.cancelActive()
-                                joiner.release()
-                                p2pClient.release()
+                                // 2.3.46: join the download job
+                                // before releasing transports and
+                                // reopening the scanner.
+                                val job = state.downloadJob
+                                scope.launch {
+                                    job?.cancel()
+                                    job?.join()
+                                    joiner.release()
+                                    p2pClient.release()
+                                    phase = ReceivePhase.SCANNING
+                                    descriptor = null
+                                    TransferService.stop(context)
+                                }
                             },
                             modifier = Modifier.weight(1f)
                         ) { Text("Cancel transfer") }
