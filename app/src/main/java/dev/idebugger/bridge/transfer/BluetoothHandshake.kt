@@ -219,7 +219,7 @@ object BluetoothHandshake {
                                 remote?.name
                             } catch (_: SecurityException) {
                                 null
-                            } ?: peer.senderName ?: "Unknown device"
+                            } ?: peer.senderName ?: ""
                             val address = try {
                                 remote?.address
                             } catch (_: SecurityException) {
