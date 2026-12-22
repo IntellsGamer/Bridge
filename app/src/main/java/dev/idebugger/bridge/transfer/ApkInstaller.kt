@@ -190,6 +190,7 @@ object ApkInstaller {
                     val intent = Intent(ACTION_INSTALL_RESULT).apply {
                         setPackage(context.packageName)
                         putExtra("bridge_session", sessionId)
+                        data = android.net.Uri.parse("bridge://install/$sessionId")
                     }
                     val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -207,7 +208,7 @@ object ApkInstaller {
                             val sid = i.getIntExtra(
                                 PackageInstaller.EXTRA_SESSION_ID, -1
                             )
-                            if (sid != -1 && sid != sessionId) return
+                            if (sid != sessionId) return
                             val status = i.getIntExtra(
                                 PackageInstaller.EXTRA_STATUS,
                                 PackageInstaller.STATUS_FAILURE
