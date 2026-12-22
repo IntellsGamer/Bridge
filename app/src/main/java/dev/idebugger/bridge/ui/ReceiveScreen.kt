@@ -1209,10 +1209,11 @@ fun ReceiveScreen(
                             // stops the stream mid-file; the .part
                             // is kept as the resume point.
                             var lastSpaceCheckMs = 0L
-                            val ok = dest.streamFile(savedPath, entry.xxhash) { output ->
+                            val ok = dest.streamFile(savedPath, entry.xxhash, entry.size) { output, offset ->
                                 TransferClient.downloadFileToStream(
                                     workingDesc, index, output, network = downloadNet(),
-                                    pauseGate = { state.pauseRequested.get() && !downloadCancelled.get() }
+                                    pauseGate = { state.pauseRequested.get() && !downloadCancelled.get() },
+                                    resumeOffset = offset
                                 ) { downloaded, total ->
                                     val spaceNow = System.currentTimeMillis()
                                     if (headroomBytes > 0 && spaceNow - lastSpaceCheckMs >= 1000) {

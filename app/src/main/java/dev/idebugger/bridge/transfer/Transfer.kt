@@ -86,7 +86,8 @@ data class TransferDescriptor(
             // before anything trusts the values.
             if (payload.length > 8192) throw IllegalArgumentException("payload too large")
             val d = Json { ignoreUnknownKeys = true }.decodeFromString<TransferDescriptor>(payload)
-            if (d.v != 1 || d.session.isBlank() || d.host.isBlank() || d.port !in 1..65535 ||
+            if (d.v != 1 || d.session.isBlank() ||
+                !d.host.matches(Regex("[A-Za-z0-9.\-]{1,253}")) || d.port !in 1..65535 ||
                 d.token.isBlank() || d.fileCount < 0 || d.totalBytes < 0 ||
                 d.doneCount < 0 || (d.key.isNotEmpty() && BridgeCrypto.keyBytes(d.key) == null) ||
                 (d.isDirect && d.ssid.isNullOrBlank())
@@ -433,6 +434,10 @@ class TransferServer(
     // set now. The stall watchdog closes every client in it when
     // no chunk has arrived for 30s.
     private val activeFileClients = Collections.synchronizedSet(mutableSetOf<Socket>())
+    // 2.3.44: bounded client threads; a connection flood cannot
+    // spawn unbounded threads (slow-loris).
+    private val clientPermits = java.util.concurrent.Semaphore(16)
+    private val activeFileIndices = Collections.synchronizedSet(mutableSetOf<Int>())
     private var serverSocket: ServerSocket? = null
     private var thread: Thread? = null
     private val stopped = AtomicBoolean(false)
@@ -557,7 +562,13 @@ class TransferServer(
                 // receiver's reconnect (its manifest fetch got no
                 // answer) for the whole 1-2 minutes the write took
                 // to fail. Now a reconnect is answered at once.
-                Thread({ handleClient(client) }, "bridge-transfer-client").also {
+                if (!clientPermits.tryAcquire()) {
+                    try { client.close() } catch (_: IOException) { }
+                    continue
+                }
+                Thread({
+                    try { handleClient(client) } finally { clientPermits.release() }
+                }, "bridge-transfer-client").also {
                     it.isDaemon = true; it.start()
                 }
                 // 2.3.7: do NOT break out of the accept loop when
@@ -612,8 +623,10 @@ class TransferServer(
             lastActivityMs = System.currentTimeMillis()
             val headers = mutableMapOf<String, String>()
             var line: String?
+            var headerCount = 0
             do {
                 line = readLine(input)
+                if (++headerCount > 32) return
                 val colon = line?.indexOf(':') ?: -1
                 if (line != null && colon > 0) {
                     headers[line.substring(0, colon).trim().lowercase()] =
@@ -814,6 +827,11 @@ class TransferServer(
                     val item = files.getOrNull(index) ?: run {
                         writeResponse(client, 404, "Not Found", ByteArray(0)); return
                     }
+                    // 2.3.44: one stream per index; a duplicate
+                    // /file would double-count sent bytes.
+                    if (!activeFileIndices.add(index)) {
+                        writeResponse(client, 409, "Conflict", ByteArray(0)); return
+                    }
                     servingIndex = index
                     receiverPaused = false
                     downloading = true
@@ -824,6 +842,9 @@ class TransferServer(
                     // screen can show one card per active file.
                     activeFileClients.add(client)
                     lastChunkMs = System.currentTimeMillis()
+                    // 2.3.44: within-file resume offset.
+                    val offset = (params["off"]?.toLongOrNull() ?: 0L)
+                        .coerceIn(0L, item.size)
                     // 2.3.43: v2 streams AES-GCM frames; no
                     // Content-Length, the receiver reads frames
                     // to end of stream and checks the hash.
@@ -832,7 +853,7 @@ class TransferServer(
                             "X-Bridge-Encrypted: 1\r\nConnection: close\r\n\r\n"
                     } else {
                         "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
-                            "Content-Length: ${item.size}\r\nConnection: close\r\n\r\n"
+                            "Content-Length: ${item.size - offset}\r\nConnection: close\r\n\r\n"
                     }
                     client.getOutputStream().write(header.toByteArray(Charsets.UTF_8))
                     // 1.0.9: a resumed file is sent again from scratch,
@@ -842,15 +863,23 @@ class TransferServer(
                     // new stream replaces the old attempt, not adds
                     // to it.
                     _currentIndex.value = index
-                    _currentSent.value = 0L
+                    _currentSent.value = offset
                     synchronized(progressLock) {
-                        sentByIndex[index] = 0L
+                        sentByIndex[index] = offset
                         completedBytesByIndex.remove(index)
                     }
                     _sentBytes.value = totalSentBytes()
                     _sentByIndexFlow.value = synchronized(progressLock) { sentByIndex.toMap() }
                     val buf = ByteArray(IO_BUFFER_SIZE)
                     openFile(item).use { fileIn ->
+                        var toSkip = offset
+                        while (toSkip > 0) {
+                            val skipped = fileIn.skip(toSkip)
+                            if (skipped <= 0) {
+                                if (fileIn.read() == -1) break
+                                toSkip--
+                            } else toSkip -= skipped
+                        }
                         var n: Int
                         while (fileIn.read(buf).also { n = it } != -1) {
                             if (v2) {
@@ -929,6 +958,7 @@ class TransferServer(
             }
         } finally {
             activeFileClients.remove(client)
+            servingIndex?.let { activeFileIndices.remove(it) }
             try { client.close() } catch (_: IOException) { }
         }
     }
@@ -1108,7 +1138,8 @@ object TransferClient {
             try {
                 val code = connection.responseCode
                 if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
-                val raw = connection.inputStream.readBytes()
+                val raw = connection.inputStream.readNBytes(16 * 1024 * 1024 + 1)
+                if (raw.size > 16 * 1024 * 1024) throw DownloadException("Manifest too large")
                 val key = BridgeCrypto.keyBytes(descriptor.key)
                 val json = if (key != null) {
                     BridgeCrypto.decrypt(key, raw).toString(Charsets.UTF_8)
@@ -1214,9 +1245,10 @@ object TransferClient {
         // no reads, the socket stays open, the sender's write
         // blocks in its buffers. Checked between chunks.
         pauseGate: () -> Boolean = { false },
+        resumeOffset: Long = 0,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): String {
-        return downloadToStream(descriptor, index, output, network, pauseGate, onProgress)
+        return downloadToStream(descriptor, index, output, network, pauseGate, resumeOffset, onProgress)
     }
 
     private fun downloadToStream(
@@ -1225,9 +1257,14 @@ object TransferClient {
         output: java.io.OutputStream,
         network: Network?,
         pauseGate: () -> Boolean,
+        resumeOffset: Long,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): String {
-        val connection = get(descriptor, authedPath(descriptor, "/file?i=$index"), network = network)
+        val connection = get(
+            descriptor,
+            authedPath(descriptor, "/file?i=$index&off=$resumeOffset"),
+            network = network
+        )
         // 1.0.9: a dead connection must surface in ~30s, not 120s,
         // so the disconnect popup appears while it still matters.
         connection.readTimeout = 30_000
@@ -1239,8 +1276,8 @@ object TransferClient {
             val encrypted = connection.getHeaderField("X-Bridge-Encrypted") == "1"
             val key = BridgeCrypto.keyBytes(descriptor.key)
             if (encrypted && key == null) throw DownloadException("Encrypted stream without a session key")
-            val total = connection.contentLengthLong.takeIf { it > 0 } ?: 0L
-            var downloaded = 0L
+            val total = (connection.contentLengthLong.takeIf { it > 0 } ?: 0L) + resumeOffset
+            var downloaded = resumeOffset
             val hash = xxHashFactory.newStreamingHash64(0)
             val buf = ByteArray(IO_BUFFER_SIZE)
             connection.inputStream.use { input ->

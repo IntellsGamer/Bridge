@@ -5,5 +5,5 @@
     <external-files-path name="external_files" path="." />
     <!-- 1.0.24: received files land in Downloads/Bridge, so the
          click-to-open FileProvider needs the public Downloads dir. -->
-    <external-path name="downloads" path="Download/" />
+    <external-path name="downloads" path="Download/Bridge/" />
 </paths>

@@ -62,10 +62,15 @@ sealed interface ReceiveDest {
      * is returned. When the hash does not match, the part file is
      * deleted and false is returned. When [write] throws, the part
      * file is deleted and the exception propagates. */
+    /** [write] receives the stream and the resume offset: bytes
+     * already in the .part from an earlier attempt. It returns
+     * the hash of the bytes it wrote; when offset > 0 the whole
+     * file is re-hashed here before the rename. */
     fun streamFile(
         relativePath: String,
         expectedXxhash: String,
-        write: (java.io.OutputStream) -> String
+        expectedSize: Long = -1,
+        write: (java.io.OutputStream, Long) -> String
     ): Boolean
     /** A URI that can open the file (view intent, thumbnail). */
     fun openUri(relativePath: String): Uri?
@@ -137,7 +142,8 @@ class FileDest(val base: File) : ReceiveDest {
     override fun streamFile(
         relativePath: String,
         expectedXxhash: String,
-        write: (java.io.OutputStream) -> String
+        expectedSize: Long,
+        write: (java.io.OutputStream, Long) -> String
     ): Boolean {
         val part = File(base, "$relativePath.part")
         val out = File(base, relativePath)
@@ -158,13 +164,22 @@ class FileDest(val base: File) : ReceiveDest {
                     return false
                 }
             }
-            // Wrong hash, or no hash to check against: the part is
-            // not usable, so remove it and download fresh.
-            part.delete()
+            // 2.3.44: within-file resume. A part shorter than
+            // the file is kept and appended to; only a part at
+            // or past full size with a wrong hash is discarded.
+            if (expectedSize <= 0 || part.length() >= expectedSize) part.delete()
         }
+        val offset = if (part.exists()) part.length() else 0L
         return try {
-            val actual = part.outputStream().use { write(it) }
-            if (expectedXxhash.isNotEmpty() && actual != expectedXxhash) {
+            val actual = java.io.FileOutputStream(part, offset > 0).use { fos ->
+                val h = write(fos, offset)
+                fos.fd.sync()
+                h
+            }
+            val wholeOk = if (expectedXxhash.isEmpty()) true
+                else if (offset == 0L) actual == expectedXxhash
+                else (try { xxhashFile(part) } catch (_: Exception) { "" }) == expectedXxhash
+            if (!wholeOk) {
                 part.delete()
                 false
             } else {
@@ -174,14 +189,23 @@ class FileDest(val base: File) : ReceiveDest {
                     // Same folder, so the rename should land; if
                     // it did not, fall back to a copy.
                     try {
+                        // 2.3.44: copy via a temp name and rename,
+                        // so a failed copy never truncates an
+                        // existing final file.
                         val expected = part.length()
+                        val tmp = File(out.parentFile, out.name + ".bridge-tmp")
                         part.inputStream().use { input ->
-                            out.outputStream().use { output ->
+                            tmp.outputStream().use { output ->
                                 input.copyTo(output, 1024 * 1024)
                             }
                         }
-                        part.delete()
-                        out.exists() && out.length() == expected
+                        if (tmp.length() == expected && tmp.renameTo(out)) {
+                            part.delete()
+                            true
+                        } else {
+                            tmp.delete()
+                            false
+                        }
                     } catch (_: Exception) {
                         // Copy failed too. Keep the part — the data
                         // is good, only the placement failed. The
@@ -194,10 +218,8 @@ class FileDest(val base: File) : ReceiveDest {
                 }
             }
         } catch (e: Exception) {
-            // The download itself failed; the part is incomplete.
-            // 2.3.42: except storage-full, where the part is the
-            // resume point once the user makes room, so it stays.
-            if (e !is TransferClient.StorageFullException) part.delete()
+            // 2.3.44: keep the part on any failure; it is the
+            // within-file resume point.
             throw e
         }
     }
@@ -322,8 +344,8 @@ class TreeDest(
     override fun length(relativePath: String): Long = findFile(relativePath)?.length() ?: -1L
 
     override fun isInside(relativePath: String): Boolean {
-        if (relativePath.startsWith("/") || relativePath.startsWith("\")) return false
-        return relativePath.split("/", "\").none { it == ".." || it.isEmpty() }
+        if (relativePath.startsWith("/") || relativePath.startsWith("\\")) return false
+        return relativePath.split("/", "\\").none { it == ".." || it.isEmpty() }
     }
 
     override fun hash(relativePath: String): String? {
@@ -358,7 +380,8 @@ class TreeDest(
     override fun streamFile(
         relativePath: String,
         expectedXxhash: String,
-        write: (java.io.OutputStream) -> String
+        expectedSize: Long,
+        write: (java.io.OutputStream, Long) -> String
     ): Boolean {
         val parent = parentDir(relativePath, create = true) ?: return false
         val name = relativePath.substringAfterLast("/")
@@ -381,22 +404,30 @@ class TreeDest(
                     return false
                 }
             }
-            // Wrong hash, or no hash to check against: the part is
-            // not usable, so remove it and download fresh.
-            existingPart.delete()
+            // 2.3.44: keep a short part for within-file resume.
+            if (expectedSize <= 0 || existingPart.length() >= expectedSize) {
+                existingPart.delete()
+            }
         }
+        val resumePart = parent.findFile(partName)
+        val offset = resumePart?.length() ?: 0L
         val mime = MimeTypeMap.getSingleton()
             .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
-        val doc = try {
+        val doc = resumePart ?: try {
             parent.createFile(mime, partName)
         } catch (_: Exception) {
             null
         } ?: return false
         return try {
-            val actual = context.contentResolver.openOutputStream(doc.uri)?.use { write(it) }
+            val actual = context.contentResolver
+                .openOutputStream(doc.uri, if (offset > 0) "wa" else "w")
+                ?.use { write(it, offset) }
                 ?: return false
-            if (expectedXxhash.isNotEmpty() && actual != expectedXxhash) {
+            val wholeOk = if (expectedXxhash.isEmpty()) true
+                else if (offset == 0L) actual == expectedXxhash
+                else (hash("$relativePath.part") ?: "") == expectedXxhash
+            if (!wholeOk) {
                 doc.delete()
                 false
             } else {
@@ -414,11 +445,9 @@ class TreeDest(
                 }
             }
         } catch (e: Exception) {
-            // The download itself failed; the part is incomplete.
-            // 2.3.42: storage-full keeps it as the resume point.
-            if (e !is TransferClient.StorageFullException) {
-                try { doc.delete() } catch (_: Exception) { }
-            }
+            // 2.3.44: any failure keeps the part as the resume
+            // point; the next attempt appends instead of
+            // restarting the file.
             throw e
         }
     }
