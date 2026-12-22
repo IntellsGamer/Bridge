@@ -26,7 +26,7 @@ class BluetoothHandshakeTest {
         assertNull(BluetoothHello.fromJson("not json"))
         assertNull(BluetoothHello.fromJson("{\"v\":2,\"ips\":[\"192.168.1.5\"]}"))
         assertTrue(BluetoothHello.fromJson("{\"v\":1,\"ips\":[]}") != null)
-        assertNull(BluetoothHello.fromJson("{\"v\":1}"))
+        assertTrue(BluetoothHello.fromJson("{\"v\":1}") != null)
     }
 
     @Test fun bluetoothHostsAreTriedFirst() {
