@@ -188,12 +188,17 @@ object BluetoothHandshake {
                     return@withContext null
                 }
                 server = srv
+                val acceptKiller = launch {
+                    delay(120_000)
+                    try { srv.close() } catch (_: Exception) {}
+                }
                 try {
                     val socket = try {
                         srv.accept()
                     } catch (_: Exception) {
                         return@withContext null
                     }
+                    acceptKiller.cancel()
                     client = socket
                     // 2.3.48: coroutine timeout cannot interrupt a
                     // blocking RFCOMM read; closing the socket can.
@@ -202,6 +207,7 @@ object BluetoothHandshake {
                         try { socket.close() } catch (_: Exception) {}
                     }
                     try {
+                        try {
                         withTimeoutOrNull(SOCKET_TIMEOUT_MS) {
                             val out = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
                             val inp = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
@@ -222,6 +228,9 @@ object BluetoothHandshake {
                             if (!confirm(name, address)) return@withTimeoutOrNull null
                             writeHello(out, myHello)
                             peer
+                        }
+                        } catch (_: Exception) {
+                            null
                         }
                     } finally {
                         killer.cancel()
@@ -265,11 +274,15 @@ object BluetoothHandshake {
             } catch (_: Exception) {
                 return@withContext null
             }
-            withTimeoutOrNull(SOCKET_TIMEOUT_MS) {
-                val out = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
-                val inp = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
-                writeHello(out, myHello)
-                readBoundedLine(inp)?.let { BluetoothHello.fromJson(it) }
+            try {
+                withTimeoutOrNull(SOCKET_TIMEOUT_MS) {
+                    val out = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
+                    val inp = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
+                    writeHello(out, myHello)
+                    readBoundedLine(inp)?.let { BluetoothHello.fromJson(it) }
+                }
+            } catch (_: Exception) {
+                null
             }
         } finally {
             killer.cancel()
