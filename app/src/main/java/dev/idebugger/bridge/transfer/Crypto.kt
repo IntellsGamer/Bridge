@@ -105,7 +105,7 @@ object BridgeCrypto {
     }
 
     fun decrypt(key: ByteArray, data: ByteArray, aad: String = ""): ByteArray {
-        require(data.size > 12 + 16) { "ciphertext too short" }
+        require(data.size >= 12 + 16) { "ciphertext too short" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
             Cipher.DECRYPT_MODE, SecretKeySpec(subkey(key, "enc"), "AES"),
@@ -120,6 +120,10 @@ object BridgeCrypto {
     fun writeFrame(out: OutputStream, key: ByteArray, plain: ByteArray, length: Int, aad: String = "") {
         // Split oversized writes so a frame never exceeds the
         // reader's cap.
+        if (length == 0) {
+            writeOneFrame(out, key, ByteArray(0), aad)
+            return
+        }
         var done = 0
         while (done < length) {
             val n = minOf(FRAME_PLAIN, length - done)

@@ -8,6 +8,8 @@ import android.bluetooth.BluetoothSocket
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -193,6 +195,12 @@ object BluetoothHandshake {
                         return@withContext null
                     }
                     client = socket
+                    // 2.3.48: coroutine timeout cannot interrupt a
+                    // blocking RFCOMM read; closing the socket can.
+                    val killer = launch {
+                        delay(SOCKET_TIMEOUT_MS)
+                        try { socket.close() } catch (_: Exception) {}
+                    }
                     try {
                         withTimeoutOrNull(SOCKET_TIMEOUT_MS) {
                             val out = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
@@ -216,6 +224,7 @@ object BluetoothHandshake {
                             peer
                         }
                     } finally {
+                        killer.cancel()
                         client = null
                         try {
                             socket.close()

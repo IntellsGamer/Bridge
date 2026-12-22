@@ -1085,7 +1085,7 @@ fun ReceiveScreen(
                     .filter { it !in completedIndices }
                     .sumOf { i ->
                         val partBytes = try {
-                            dest.length(manifest.files[i].path + ".part")
+                            dest.length(dest.uniqueName(manifest.files[i].path) + ".part")
                         } catch (_: Exception) {
                             0L
                         }.coerceIn(0L, manifest.files[i].size)

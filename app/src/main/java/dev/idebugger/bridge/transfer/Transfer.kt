@@ -719,7 +719,7 @@ class TransferServer(
                         synchronized(ackedIndices) { ackedIndices.sorted() }
                     )
                     val plain = Json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
-                    val body = if (v2) BridgeCrypto.encrypt(sessionKey!!, plain, "manifest") else plain
+                    val body = if (v2) BridgeCrypto.encrypt(sessionKey!!, plain, "manifest:$session") else plain
                     writeResponse(client, 200, "OK", body, "application/json")
                 }
                 "/ack" -> {
@@ -893,7 +893,7 @@ class TransferServer(
                         var n: Int
                         while (fileIn.read(buf).also { n = it } != -1) {
                             if (v2) {
-                                BridgeCrypto.writeFrame(client.getOutputStream(), sessionKey!!, buf, n, "f:$index:${frameCounter++}")
+                                BridgeCrypto.writeFrame(client.getOutputStream(), sessionKey!!, buf, n, "f:$session:$index:$offset:${frameCounter++}")
                             } else {
                                 client.getOutputStream().write(buf, 0, n)
                             }
@@ -1152,7 +1152,7 @@ object TransferClient {
                 if (raw.size > 16 * 1024 * 1024) throw DownloadException("Manifest too large")
                 val key = BridgeCrypto.keyBytes(descriptor.key)
                 val json = if (key != null) {
-                    BridgeCrypto.decrypt(key, raw, "manifest").toString(Charsets.UTF_8)
+                    BridgeCrypto.decrypt(key, raw, "manifest:${descriptor.session}").toString(Charsets.UTF_8)
                 } else raw.toString(Charsets.UTF_8)
                 return Json { ignoreUnknownKeys = true }.decodeFromString<PackageManifest>(json)
             } catch (e: java.net.SocketTimeoutException) {
@@ -1307,7 +1307,7 @@ object TransferClient {
                     if (encrypted) {
                         // 2.3.43: AES-GCM frames; a spoofed or
                         // tampered stream fails the tag here.
-                        val frame = BridgeCrypto.readFrame(input, key!!, "f:$index:${frameCounter++}") ?: break
+                        val frame = BridgeCrypto.readFrame(input, key!!, "f:${descriptor.session}:$index:$resumeOffset:${frameCounter++}") ?: break
                         chunk = frame
                         n = frame.size
                     } else {
