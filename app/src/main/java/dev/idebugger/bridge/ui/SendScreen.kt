@@ -815,7 +815,8 @@ fun SendScreen(
             val peer = listener.acceptAndExchange(hello) { name, address ->
                 val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
                 withContext(Dispatchers.Main) {
-                    btConfirm = (if (address.isBlank()) name else "$name ($address)") to decision
+                    val cleanName = name.filter { it.code !in 0x202A..0x202E && it.code !in 0x2066..0x2069 }
+                    btConfirm = (if (address.isBlank()) cleanName else "$cleanName ($address)") to decision
                 }
                 try {
                     decision.await()
