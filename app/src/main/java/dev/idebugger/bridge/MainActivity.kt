@@ -332,21 +332,25 @@ class MainActivity : ComponentActivity() {
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
         lifecycleScope.launch(Dispatchers.IO) {
             val files = uris.take(1000).mapNotNull { uri ->
-                val doc = try {
-                    DocumentFile.fromSingleUri(this@MainActivity, uri)
+                // 2.3.54: per-URI guard. A hostile sender can hand
+                // a URI whose provider throws SecurityException on
+                // name/length; that must skip the file, not crash.
+                try {
+                    val doc = DocumentFile.fromSingleUri(this@MainActivity, uri)
+                        ?: return@mapNotNull null
+                    val name = doc.name ?: return@mapNotNull null
+                    val size = doc.length()
+                    val parent = doc.parentFile?.name?.takeIf {
+                        it.isNotBlank() && it != "0" && it != "primary" && it != name
+                    }
+                    val relativePath = if (parent != null) "$parent/$name" else name
+                    SelectedFile(
+                        key = uri.toString(), name = name, relativePath = relativePath,
+                        size = size, uriString = uri.toString()
+                    )
                 } catch (_: Exception) {
                     null
-                } ?: return@mapNotNull null
-                val name = doc.name ?: return@mapNotNull null
-                val size = doc.length()
-                val parent = doc.parentFile?.name?.takeIf {
-                    it.isNotBlank() && it != "0" && it != "primary" && it != name
                 }
-                val relativePath = if (parent != null) "$parent/$name" else name
-                SelectedFile(
-                    key = uri.toString(), name = name, relativePath = relativePath,
-                    size = size, uriString = uri.toString()
-                )
             }.toMutableList()
             if (files.isEmpty() && !sharedText.isNullOrBlank()) {
                 // Name the file from the text itself: the first line,
