@@ -160,7 +160,7 @@ object BridgeCrypto {
             ((header[1].toInt() and 0xff) shl 16) or
             ((header[2].toInt() and 0xff) shl 8) or
             (header[3].toInt() and 0xff)
-        if (size <= 28 || size > MAX_FRAME) throw java.io.IOException("Bad frame size")
+        if (size < 28 || size > MAX_FRAME) throw java.io.IOException("Bad frame size")
         val sealed = ByteArray(size)
         read = 0
         while (read < size) {

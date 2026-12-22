@@ -253,6 +253,12 @@ object BluetoothHandshake {
         } catch (_: Exception) {
             return@withContext null
         }
+        // 2.3.49: hard timeout for connect+read; closing the
+        // socket is the only way to interrupt blocking RFCOMM.
+        val killer = launch {
+            delay(SOCKET_TIMEOUT_MS)
+            try { socket.close() } catch (_: Exception) {}
+        }
         try {
             try {
                 socket.connect()
@@ -266,6 +272,7 @@ object BluetoothHandshake {
                 readBoundedLine(inp)?.let { BluetoothHello.fromJson(it) }
             }
         } finally {
+            killer.cancel()
             try {
                 socket.close()
             } catch (_: Exception) {
