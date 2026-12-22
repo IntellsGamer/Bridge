@@ -1645,15 +1645,22 @@ fun ReceiveScreen(
                             // had landed. Retry up to 3 times so one
                             // dropped request does not strand it.
                             for (attempt in 0 until 3) {
+                                if (state.downloadGeneration.get() != generation) break
                                 if (attempt > 0) delay(1000) else delay(500)
+                                if (state.downloadGeneration.get() != generation) break
                                 if (TransferClient.done(doneDesc, network = doneNet)) break
                             }
                         } finally {
-                            withContext(NonCancellable) {
-                                withContext(Dispatchers.Main) {
-                                    joiner.release()
-                                    p2pClient.release()
-                                    TransferService.stop(context)
+                            // 2.3.57: a stale generation must not
+                            // release a relaunched transfer's
+                            // transports.
+                            if (state.downloadGeneration.get() == generation) {
+                                withContext(NonCancellable) {
+                                    withContext(Dispatchers.Main) {
+                                        joiner.release()
+                                        p2pClient.release()
+                                        TransferService.stop(context)
+                                    }
                                 }
                             }
                         }
