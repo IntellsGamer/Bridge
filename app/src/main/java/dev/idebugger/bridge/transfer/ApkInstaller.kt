@@ -189,6 +189,7 @@ object ApkInstaller {
                     // system can still write EXTRA_STATUS back.
                     val intent = Intent(ACTION_INSTALL_RESULT).apply {
                         setPackage(context.packageName)
+                        putExtra("bridge_session", sessionId)
                     }
                     val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -201,6 +202,12 @@ object ApkInstaller {
                     )
                     val receiver = object : BroadcastReceiver() {
                         override fun onReceive(c: Context, i: Intent) {
+                            // 2.3.73: ignore results for other
+                            // concurrent install sessions.
+                            val sid = i.getIntExtra(
+                                PackageInstaller.EXTRA_SESSION_ID, -1
+                            )
+                            if (sid != -1 && sid != sessionId) return
                             val status = i.getIntExtra(
                                 PackageInstaller.EXTRA_STATUS,
                                 PackageInstaller.STATUS_FAILURE
