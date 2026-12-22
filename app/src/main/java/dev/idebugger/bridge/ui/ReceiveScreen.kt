@@ -907,7 +907,9 @@ fun ReceiveScreen(
         state.downloadJob = scope.launch(Dispatchers.IO) {
             // 2.3.58: relaunch joins the previous run first, so
             // in-flight parallel writes finish before new ones.
-            kotlinx.coroutines.withTimeoutOrNull(30_000) { previousJob?.join() }
+            if (kotlinx.coroutines.withTimeoutOrNull(30_000) { previousJob?.join() } == null) {
+                android.util.Log.w("Bridge", "previous download join timed out")
+            }
             try {
                 // 2.2.6: in P2P client mode the group is the phone's
                 // active Wi-Fi, so the download uses plain connections
