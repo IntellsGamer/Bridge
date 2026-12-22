@@ -50,7 +50,7 @@ class ReceiveDestTest {
         val dest = FileDest(base)
         val data = "hello".toByteArray()
         val expected = xxhashBytes(data)
-        val ok = dest.streamFile("photo.jpg", expected) { output ->
+        val ok = dest.streamFile("photo.jpg", expected) { output, _ ->
             output.write(data)
             xxhashBytes(data)
         }
@@ -60,7 +60,7 @@ class ReceiveDestTest {
         // No ".part" file is left behind.
         assertFalse(File(base, "photo.jpg.part").exists())
         // A nested path creates its parent folders.
-        val ok2 = dest.streamFile("Album/photo.jpg", expected) { output ->
+        val ok2 = dest.streamFile("Album/photo.jpg", expected) { output, _ ->
             output.write(data)
             xxhashBytes(data)
         }
@@ -72,7 +72,7 @@ class ReceiveDestTest {
         val base = tempDir()
         val dest = FileDest(base)
         val data = "hello".toByteArray()
-        val ok = dest.streamFile("photo.jpg", "wrong-hash") { output ->
+        val ok = dest.streamFile("photo.jpg", "wrong-hash") { output, _ ->
             output.write(data)
             xxhashBytes(data)
         }
@@ -92,7 +92,7 @@ class ReceiveDestTest {
         val expected = xxhashBytes(data)
         File(base, "photo.jpg.part").writeBytes(data)
         var writeCalled = false
-        val ok = dest.streamFile("photo.jpg", expected) { output ->
+        val ok = dest.streamFile("photo.jpg", expected) { output, _ ->
             writeCalled = true
             output.write(data)
             xxhashBytes(data)
@@ -112,7 +112,7 @@ class ReceiveDestTest {
         val data = "hello".toByteArray()
         val expected = xxhashBytes(data)
         File(base, "photo.jpg.part").writeBytes("wrong".toByteArray())
-        val ok = dest.streamFile("photo.jpg", expected) { output ->
+        val ok = dest.streamFile("photo.jpg", expected) { output, _ ->
             output.write(data)
             xxhashBytes(data)
         }
