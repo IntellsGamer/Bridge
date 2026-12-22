@@ -133,6 +133,7 @@ object ApkInstaller {
                 )
                 val sessionId = installer.createSession(params)
                 val session = installer.openSession(sessionId)
+                var committed = false
                 try {
                     if (file.name.endsWith(".apks", ignoreCase = true)) {
                         ZipFile(file).use { zip ->
@@ -267,6 +268,12 @@ object ApkInstaller {
                         androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
                     )
                     session.commit(pending.intentSender)
+                    committed = true
+                } catch (e: Exception) {
+                    if (!committed) {
+                        try { session.abandon() } catch (_: Exception) { }
+                    }
+                    throw e
                 } finally {
                     session.close()
                 }
