@@ -277,6 +277,11 @@ object ApkInstaller {
                         IntentFilter(ACTION_INSTALL_RESULT),
                         androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
                     )
+                    // 2.3.75: if the system never reports (OEM
+                    // quirks), unregister instead of leaking.
+                    mainHandler.postDelayed({
+                        try { context.unregisterReceiver(receiver) } catch (_: Exception) { }
+                    }, 10 * 60 * 1000L)
                     session.commit(pending.intentSender)
                     committed = true
                 } catch (e: Exception) {
