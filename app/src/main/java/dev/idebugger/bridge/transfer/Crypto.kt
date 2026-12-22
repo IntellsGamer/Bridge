@@ -104,7 +104,18 @@ object BridgeCrypto {
     /** Write [plain] as length-prefixed AES-GCM frames. Returns
      * bytes of plaintext written by the caller loop helper. */
     fun writeFrame(out: OutputStream, key: ByteArray, plain: ByteArray, length: Int) {
-        val sealed = encrypt(key, plain.copyOf(length))
+        // Split oversized writes so a frame never exceeds the
+        // reader's cap.
+        var done = 0
+        while (done < length) {
+            val n = minOf(FRAME_PLAIN, length - done)
+            writeOneFrame(out, key, plain.copyOfRange(done, done + n))
+            done += n
+        }
+    }
+
+    private fun writeOneFrame(out: OutputStream, key: ByteArray, plain: ByteArray) {
+        val sealed = encrypt(key, plain)
         out.write(
             byteArrayOf(
                 (sealed.size ushr 24).toByte(), (sealed.size ushr 16).toByte(),

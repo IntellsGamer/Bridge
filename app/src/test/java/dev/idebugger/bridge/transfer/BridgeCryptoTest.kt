@@ -19,8 +19,9 @@ class BridgeCryptoTest {
         val plain = ByteArray(300_000) { (it % 251).toByte() }
         val out = ByteArrayOutputStream()
         BridgeCrypto.writeFrame(out, key, plain, plain.size)
-        val frame = BridgeCrypto.readFrame(ByteArrayInputStream(out.toByteArray()), key)!!
-        assertTrue(plain.contentEquals(frame))
+        val input = ByteArrayInputStream(out.toByteArray())
+        val joined = BridgeCrypto.readFrame(input, key)!! + BridgeCrypto.readFrame(input, key)!!
+        assertTrue(plain.contentEquals(joined))
     }
     @Test fun authVerifiesAndReplayRejected() {
         val key = BridgeCrypto.keyBytes(BridgeCrypto.newKey())!!
