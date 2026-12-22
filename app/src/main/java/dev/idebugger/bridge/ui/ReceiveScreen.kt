@@ -1618,8 +1618,15 @@ fun ReceiveScreen(
                 // 2.3.61: await every parallel deferred, whatever
                 // path broke the loop, so no write outlives the run.
                 if (running.isNotEmpty()) {
-                    kotlinx.coroutines.withTimeoutOrNull(30_000) {
-                        running.values.awaitAll()
+                    // 2.3.62: cancel first on every exit path, and
+                    // a cancelled deferred must not skip cleanup.
+                    for ((_, deferred) in running) deferred.cancel()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                            running.values.forEach {
+                                try { it.await() } catch (_: Exception) {}
+                            }
+                        }
                     }
                 }
                 // 2.2.0: safe-disconnect drain (Quick Share). The files
