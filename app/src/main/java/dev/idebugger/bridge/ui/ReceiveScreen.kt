@@ -316,6 +316,19 @@ sealed interface FileOutcome {
 // anyway or Cancel in the dialog.
 // 2.3.42: warn when what remains does not fit above the
 // headroom floor. Unknown free space never warns.
+// 2.3.45: ENOSPC by errno, not localized message text.
+fun isNoSpace(e: Throwable): Boolean {
+    var cur: Throwable? = e
+    while (cur != null) {
+        if (cur is android.system.ErrnoException && cur.errno == android.system.OsConstants.ENOSPC) {
+            return true
+        }
+        if (cur.message?.contains("No space", ignoreCase = true) == true) return true
+        cur = cur.cause
+    }
+    return false
+}
+
 fun storageWarningNeeded(remainingBytes: Long, freeBytes: Long?, headroomBytes: Long): Boolean =
     freeBytes != null && remainingBytes > freeBytes - headroomBytes
 
@@ -1058,9 +1071,18 @@ fun ReceiveScreen(
                 // trees) skips the warning; the floor check also
                 // skips, and a real ENOSPC still stops cleanly.
                 val headroomBytes = loadHeadroomMb(context).toLong() * 1024 * 1024
+                // 2.3.45: credit existing .part bytes; they are
+                // already on disk and will not be written again.
                 val remainingBytes = manifest.files.indices
                     .filter { it !in completedIndices }
-                    .sumOf { manifest.files[it].size }
+                    .sumOf { i ->
+                        val partBytes = try {
+                            dest.length(manifest.files[i].path + ".part")
+                        } catch (_: Exception) {
+                            0L
+                        }.coerceIn(0L, manifest.files[i].size)
+                        manifest.files[i].size - partBytes
+                    }
                 val freeNow = dest.freeSpaceBytes()
                 if (storageWarningNeeded(remainingBytes, freeNow, headroomBytes)) {
                     val warning = StorageWarning(
@@ -1071,7 +1093,11 @@ fun ReceiveScreen(
                         phase = ReceivePhase.DOWNLOADING
                         storageWarning = warning
                     }
-                    val goAhead = warning.decision.await()
+                    // 2.3.45: bounded wait; an abandoned dialog
+                    // must not park the transfer forever.
+                    val goAhead = kotlinx.coroutines.withTimeoutOrNull(5 * 60_000L) {
+                        warning.decision.await()
+                    } ?: false
                     withContext(Dispatchers.Main) { storageWarning = null }
                     if (!goAhead) {
                         downloadCancelled.set(true)
@@ -1333,10 +1359,7 @@ fun ReceiveScreen(
                             // or free space unknowable on this
                             // destination) is storage too, not a
                             // connection blip to retry three times.
-                            if (e is java.io.IOException &&
-                                (e.message?.contains("No space", ignoreCase = true) == true ||
-                                    e.cause?.message?.contains("No space", ignoreCase = true) == true)
-                            ) {
+                            if (e is java.io.IOException && isNoSpace(e)) {
                                 inFlight.remove(index)
                                 state.postMain {
                                     synchronized(state.activeDownloadsLock) { activeDownloads.remove(index) }

@@ -138,12 +138,17 @@ object ApkInstaller {
                         ZipFile(file).use { zip ->
                             val entries = zip.entries().toList()
                                 .filter { it.name.endsWith(".apk", ignoreCase = true) }
-                            if (entries.isEmpty()) {
-                                postResult(false, "No APKs inside this .apks file")
+                            // 2.3.45: zip-bomb caps + abandon the
+                            // session instead of leaking it.
+                            if (entries.isEmpty() || entries.size > 64 ||
+                                entries.sumOf { it.size.coerceAtLeast(0) } > 2L * 1024 * 1024 * 1024
+                            ) {
+                                try { session.abandon() } catch (_: Exception) { }
+                                postResult(false, "No usable APKs inside this .apks file")
                                 return@Thread
                             }
                             for (entry in entries) {
-                                session.openWrite(entry.name, 0, entry.size).use { out ->
+                                session.openWrite(entry.name.substringAfterLast('/'), 0, entry.size).use { out ->
                                     zip.getInputStream(entry).use { it.copyTo(out) }
                                     session.fsync(out)
                                 }

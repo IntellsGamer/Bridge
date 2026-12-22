@@ -87,7 +87,7 @@ data class TransferDescriptor(
             if (payload.length > 8192) throw IllegalArgumentException("payload too large")
             val d = Json { ignoreUnknownKeys = true }.decodeFromString<TransferDescriptor>(payload)
             if (d.v != 1 || d.session.isBlank() ||
-                !d.host.matches(Regex("[A-Za-z0-9.\-]{1,253}")) || d.port !in 1..65535 ||
+                !d.host.matches(Regex("[A-Za-z0-9.-]{1,253}")) || d.port !in 1..65535 ||
                 d.token.isBlank() || d.fileCount < 0 || d.totalBytes < 0 ||
                 d.doneCount < 0 || (d.key.isNotEmpty() && BridgeCrypto.keyBytes(d.key) == null) ||
                 (d.isDirect && d.ssid.isNullOrBlank())
@@ -273,7 +273,13 @@ fun isPathInside(destDir: File, path: String): Boolean {
  */
 fun sanitizeFolderName(name: String): String {
     val cleaned = name
-        .map { c -> if (c.code < 0x20 || c in "/\\:*?\"<>|") '_' else c }
+        .map { c ->
+            // 2.3.45: strip bidi override/isolate controls
+            // (filename spoofing) alongside separators.
+            if (c.code < 0x20 || c.code in 0x202A..0x202E || c.code in 0x2066..0x2069 ||
+                c in "/\\:*?\"<>|"
+            ) '_' else c
+        }
         .joinToString("")
         .trim()
         .replace(Regex(" +"), " ")

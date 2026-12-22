@@ -231,7 +231,12 @@ class FileDest(val base: File) : ReceiveDest {
         var oldCount = 0
         val cutoff = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
         try {
-            base.walkTopDown().forEach { file ->
+            base.walkTopDown()
+                // 2.3.45: never descend through a symlink; cleanup
+                // must not delete files outside the receive folder.
+                .onEnter { dir -> !java.nio.file.Files.isSymbolicLink(dir.toPath()) }
+                .forEach { file ->
+                if (java.nio.file.Files.isSymbolicLink(file.toPath())) return@forEach
                 if (!file.isFile) return@forEach
                 // A ".part" is a half-written transfer, not a
                 // received file; it is not counted here.
@@ -253,7 +258,12 @@ class FileDest(val base: File) : ReceiveDest {
     override fun deleteOldFiles(olderThanMs: Long): Int {
         var deleted = 0
         try {
-            base.walkTopDown().forEach { file ->
+            base.walkTopDown()
+                // 2.3.45: never descend through a symlink; cleanup
+                // must not delete files outside the receive folder.
+                .onEnter { dir -> !java.nio.file.Files.isSymbolicLink(dir.toPath()) }
+                .forEach { file ->
+                if (java.nio.file.Files.isSymbolicLink(file.toPath())) return@forEach
                 if (!file.isFile) return@forEach
                 if (file.name.endsWith(".part")) return@forEach
                 val modified = try { file.lastModified() } catch (_: Exception) { 0L }
