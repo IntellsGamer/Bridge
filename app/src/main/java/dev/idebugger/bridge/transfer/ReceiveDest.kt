@@ -184,7 +184,7 @@ class FileDest(val base: File) : ReceiveDest {
                 fos.fd.sync()
                 h
             }
-            val wholeOk = if (expectedXxhash.isEmpty()) expectedSize <= 0 || part.length() == expectedSize
+            val wholeOk = if (expectedXxhash.isEmpty()) expectedSize <= 0 || doc.length() == expectedSize
                 else if (offset == 0L) actual == expectedXxhash
                 else (try { xxhashFile(part) } catch (_: Exception) { "" }) == expectedXxhash
             if (!wholeOk) {
@@ -444,7 +444,7 @@ class TreeDest(
                 .openOutputStream(doc.uri, if (offset > 0) "wa" else "w")
                 ?.use { write(it, offset) }
                 ?: return false
-            val wholeOk = if (expectedXxhash.isEmpty()) expectedSize <= 0 || part.length() == expectedSize
+            val wholeOk = if (expectedXxhash.isEmpty()) expectedSize <= 0 || doc.length() == expectedSize
                 else if (offset == 0L) actual == expectedXxhash
                 else (hash("$relativePath.part") ?: "") == expectedXxhash
             if (!wholeOk) {
