@@ -114,7 +114,10 @@ class FileDest(val base: File) : ReceiveDest {
     override fun isInside(relativePath: String): Boolean {
         return try {
             val out = File(base, relativePath).canonicalFile
-            out.path.startsWith(base.canonicalFile.path)
+            val root = base.canonicalFile.path
+            // 2.3.43: separator boundary, or a sibling folder
+            // sharing the prefix (BridgeEvil) counted as inside.
+            out.path == root || out.path.startsWith(root + File.separator)
         } catch (_: Exception) {
             false
         }
@@ -319,8 +322,8 @@ class TreeDest(
     override fun length(relativePath: String): Long = findFile(relativePath)?.length() ?: -1L
 
     override fun isInside(relativePath: String): Boolean {
-        if (relativePath.startsWith("/")) return false
-        return relativePath.split("/").none { it == ".." }
+        if (relativePath.startsWith("/") || relativePath.startsWith("\")) return false
+        return relativePath.split("/", "\").none { it == ".." || it.isEmpty() }
     }
 
     override fun hash(relativePath: String): String? {

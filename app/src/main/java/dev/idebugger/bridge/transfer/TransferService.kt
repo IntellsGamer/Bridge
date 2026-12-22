@@ -154,6 +154,16 @@ class TransferService : Service() {
                 }
             }
             ACTION_UPDATE -> {
+                // 2.3.43: update() raced a destroy and landed on
+                // a fresh instance that never called
+                // startForeground: the system kills the app for
+                // that. Go foreground first, then update.
+                if (!running) {
+                    running = true
+                    isRunning = true
+                    acquireWifiLock()
+                    startForeground(NOTIF_ID, buildNotification())
+                }
                 val now = System.currentTimeMillis()
                 val newName = intent.getStringExtra(EXTRA_NAME) ?: currentName
                 sentBytes = intent.getLongExtra(EXTRA_SENT, sentBytes)

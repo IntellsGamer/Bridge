@@ -54,7 +54,10 @@ data class BluetoothHello(
     val token: String = "",
     val session: String = "",
     val senderName: String? = null,
-    val expiresAt: Long = 0L
+    val expiresAt: Long = 0L,
+    // 2.3.43: protocol v2 session key, sender hello only, sent
+    // only after the sender user confirms the receiver.
+    val key: String = ""
 ) {
     fun toJson(): String = Json.encodeToString(this)
     companion object {
@@ -122,29 +125,23 @@ object BluetoothHandshake {
     /** One hello each way over the socket, as a JSON line. The
      * server writes first so the two sides never both wait to
      * read. Returns the peer's hello, or null. */
-    private fun exchange(
-        socket: BluetoothSocket,
-        myHello: BluetoothHello,
-        writeFirst: Boolean
-    ): BluetoothHello? {
-        val out = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
-        val inp = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
-        return try {
-            if (writeFirst) {
-                out.write(myHello.toJson())
-                out.write("\n")
-                out.flush()
-                BluetoothHello.fromJson(inp.readLine() ?: return null)
-            } else {
-                val peer = BluetoothHello.fromJson(inp.readLine() ?: return null) ?: return null
-                out.write(myHello.toJson())
-                out.write("\n")
-                out.flush()
-                peer
-            }
-        } catch (_: Exception) {
-            null
+    /** 2.3.43: bounded line read. An unbounded readLine let a
+     * hostile peer stream forever and OOM/hang the handshake. */
+    private fun readBoundedLine(inp: BufferedReader): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val c = inp.read()
+            if (c == -1) return if (sb.isEmpty()) null else sb.toString()
+            if (c == '\n'.code) return sb.toString()
+            sb.append(c.toChar())
+            if (sb.length > 64 * 1024) return null
         }
+    }
+
+    private fun writeHello(out: BufferedWriter, hello: BluetoothHello) {
+        out.write(hello.toJson())
+        out.write("\n")
+        out.flush()
     }
 
     /** Sender side. Listens for one receiver, swaps hellos, and
@@ -171,7 +168,15 @@ object BluetoothHandshake {
             }
         }
 
-        suspend fun acceptAndExchange(myHello: BluetoothHello): BluetoothHello? =
+        /** 2.3.43: the receiver speaks first (its hello carries
+         * no secret), the sender user confirms that exact device,
+         * and only then does the token/key hello go out. Anyone
+         * in Bluetooth range used to get the session key by
+         * connecting first. */
+        suspend fun acceptAndExchange(
+            myHello: BluetoothHello,
+            confirm: suspend (deviceName: String, deviceAddress: String) -> Boolean
+        ): BluetoothHello? =
             withContext(Dispatchers.IO) {
                 val srv = try {
                     adapter.listenUsingInsecureRfcommWithServiceRecord(
@@ -190,7 +195,25 @@ object BluetoothHandshake {
                     client = socket
                     try {
                         withTimeoutOrNull(SOCKET_TIMEOUT_MS) {
-                            exchange(socket, myHello, writeFirst = true)
+                            val out = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
+                            val inp = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
+                            val peer = readBoundedLine(inp)
+                                ?.let { BluetoothHello.fromJson(it) }
+                                ?: return@withTimeoutOrNull null
+                            val remote = socket.remoteDevice
+                            val name = try {
+                                remote?.name
+                            } catch (_: SecurityException) {
+                                null
+                            } ?: peer.senderName ?: "Unknown device"
+                            val address = try {
+                                remote?.address
+                            } catch (_: SecurityException) {
+                                null
+                            } ?: ""
+                            if (!confirm(name, address)) return@withTimeoutOrNull null
+                            writeHello(out, myHello)
+                            peer
                         }
                     } finally {
                         client = null
@@ -228,7 +251,10 @@ object BluetoothHandshake {
                 return@withContext null
             }
             withTimeoutOrNull(SOCKET_TIMEOUT_MS) {
-                exchange(socket, myHello, writeFirst = false)
+                val out = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
+                val inp = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
+                writeHello(out, myHello)
+                readBoundedLine(inp)?.let { BluetoothHello.fromJson(it) }
             }
         } finally {
             try {

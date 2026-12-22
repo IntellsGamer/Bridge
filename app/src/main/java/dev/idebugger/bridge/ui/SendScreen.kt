@@ -261,6 +261,9 @@ class SendState {
     // starts or the user cancels, so it never kills a fresh
     // transfer's hotspot.
     var pendingStopJob: Job? = null
+    // 2.3.43: parent job for the 7 server collectors, cancelled
+    // on stop so they do not accumulate per send.
+    var collectorJob: Job? = null
     val disconnected = mutableStateOf(false)
     val showDisconnectDialog = mutableStateOf(false)
     val showQrAgain = mutableStateOf(false)
@@ -279,6 +282,9 @@ class SendState {
     val bluetoothListening = mutableStateOf(false)
     val bluetoothStatus = mutableStateOf<String?>(null)
     val bluetoothListener = mutableStateOf<BluetoothHandshake.Listener?>(null)
+    // 2.3.43: pending Bluetooth receiver confirmation. The
+    // handshake parks on the deferred until Allow/Deny.
+    val btConfirm = mutableStateOf<Pair<String, kotlinx.coroutines.CompletableDeferred<Boolean>>?>(null)
     val btDiscoverableOk = mutableStateOf(false)
     val btListenRequest = mutableStateOf(0)
     val skipped = mutableStateOf(0)
@@ -308,6 +314,8 @@ fun stopSendSession(
 ) {
     state.pendingStopJob?.cancel()
     state.pendingStopJob = null
+    state.collectorJob?.cancel()
+    state.collectorJob = null
     state.server.value?.stop()
     state.server.value = null
     hotspotManager.stop()
@@ -568,6 +576,7 @@ fun SendScreen(
     // launchers below bump it too, so granting a permission or
     // turning Bluetooth on resumes the flow instead of stalling.
     var bluetoothListening by state.bluetoothListening
+    var btConfirm by state.btConfirm
     var bluetoothStatus by state.bluetoothStatus
     var bluetoothListener by state.bluetoothListener
     var btDiscoverableOk by state.btDiscoverableOk
@@ -791,7 +800,8 @@ fun SendScreen(
             val hello = BluetoothHello(
                 ips = localIpv4Addresses(),
                 port = desc.port, token = desc.token, session = desc.session,
-                senderName = desc.senderName, expiresAt = desc.expiresAt
+                senderName = desc.senderName, expiresAt = desc.expiresAt,
+                key = desc.key
             )
             if (hello.ips.isEmpty()) {
                 bluetoothStatus = "This phone has no Wi-Fi address to share."
@@ -802,7 +812,17 @@ fun SendScreen(
             bluetoothListener = listener
             bluetoothListening = true
             bluetoothStatus = "Waiting for the other phone over Bluetooth… On the other phone, tap Bluetooth and pick this phone."
-            val peer = listener.acceptAndExchange(hello)
+            val peer = listener.acceptAndExchange(hello) { name, address ->
+                val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                withContext(Dispatchers.Main) {
+                    btConfirm = (if (address.isBlank()) name else "$name ($address)") to decision
+                }
+                try {
+                    decision.await()
+                } finally {
+                    withContext(Dispatchers.Main) { btConfirm = null }
+                }
+            }
             bluetoothListening = false
             bluetoothListener = null
             bluetoothStatus = if (peer == null) {
@@ -931,8 +951,12 @@ fun SendScreen(
         prefix: String,
         out: MutableList<SelectedFile>,
         onCount: (Int) -> Unit,
-        gen: Int
+        gen: Int,
+        depth: Int = 0
     ) {
+        // 2.3.43: depth + count caps; a hostile/deep tree must
+        // not stack-overflow or scan forever.
+        if (depth > 32 || out.size > 100_000) return
         if (scanCancelled.get() || scanGen.get() != gen) return
         if (doc.isFile) {
             val name = doc.name ?: "file"
@@ -951,7 +975,7 @@ fun SendScreen(
             val name = doc.name ?: "folder"
             for (child in doc.listFiles()) {
                 if (scanCancelled.get() || scanGen.get() != gen) return
-                collectFromDocumentFile(child, prefix + name + "/", out, onCount, gen)
+                collectFromDocumentFile(child, prefix + name + "/", out, onCount, gen, depth + 1)
             }
         }
     }
@@ -1561,7 +1585,10 @@ fun SendScreen(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        ""
+                        // 2.3.43: a file that cannot be hashed is
+                        // not sent unverified. Fail the prepare
+                        // with the file named.
+                        throw Exception("Could not read ${item.name} to verify it: ${e.message}")
                     }
                     item.copy(xxhash = hash)
                 }
@@ -1579,7 +1606,12 @@ fun SendScreen(
                 val session = TransferServer.newSessionId()
                 val token = TransferServer.newToken()
                 val expiry = System.currentTimeMillis() + 10 * 60 * 1000
-                val srv = TransferServer(hashed, ::openSelectedFile, session, token, expiry, hashed.size, total)
+                val srv = TransferServer(
+                    hashed, ::openSelectedFile, session, token, expiry, hashed.size, total,
+                    sessionKey = dev.idebugger.bridge.transfer.BridgeCrypto.keyBytes(
+                        dev.idebugger.bridge.transfer.BridgeCrypto.newKey()
+                    )
+                )
                 // 1.0.23: the receiver files this transfer under
                 // Downloads/Bridge/<this device's name>.
                 srv.senderName = senderDeviceName(context)
@@ -1632,13 +1664,17 @@ fun SendScreen(
                 // pushes progress for a transfer that never started.
                 if (descriptor == null) return@launch
                 // Watch server state and bytes sent, for the progress UI.
-                scope.launch {
+                // 2.3.43: all collectors under one job, cancelled
+                // by stopSendSession; they used to leak per send.
+                state.collectorJob?.cancel()
+                state.collectorJob = Job()
+                scope.launch(state.collectorJob!!) {
                     srv.sentBytes.collect { sentBytes = it; pushServiceProgress(); pushSpeedLine() }
                 }
-                scope.launch {
+                scope.launch(state.collectorJob!!) {
                     srv.currentIndex.collect { currentIndex = it }
                 }
-                scope.launch {
+                scope.launch(state.collectorJob!!) {
                     srv.currentSent.collect { currentSent = it }
                 }
                 // 2.2.54: per-file sent bytes, for the multi-card UI.
@@ -1646,7 +1682,7 @@ fun SendScreen(
                 // only the files that actually moved notify their
                 // card. Replacing the whole map would invalidate
                 // every card on every chunk.
-                scope.launch {
+                scope.launch(state.collectorJob!!) {
                     srv.sentByIndexFlow.collect { map ->
                         val stale = sentByIndex.keys.filter { it !in map }
                         for (k in stale) sentByIndex.remove(k)
@@ -1660,7 +1696,7 @@ fun SendScreen(
                         if (startedIndices != keys) startedIndices = keys
                     }
                 }
-                scope.launch {
+                scope.launch(state.collectorJob!!) {
                     srv.ackedIndicesFlow.collect { acked = it }
                 }
                 // 2.3.9: mirror the server's receiver-done flag
@@ -1668,10 +1704,10 @@ fun SendScreen(
                 // so it keeps working after stopAll() nulls the
                 // session's server reference — the completed
                 // screen reads the latch, not the nulled server.
-                scope.launch {
+                scope.launch(state.collectorJob!!) {
                     srv.receiverDone.collect { state.receiverDoneLatched.value = it }
                 }
-                scope.launch {
+                scope.launch(state.collectorJob!!) {
                     // 2.3.9: the parameter is named srvState, not
                     // state — state is the SendState here, and the
                     // COMPLETED branch below needs it (the delayed
@@ -1775,7 +1811,7 @@ fun SendScreen(
                                 // later, and only if no new session
                                 // has started since.
                                 state.pendingStopJob?.cancel()
-                                state.pendingStopJob = scope.launch {
+                                state.pendingStopJob = scope.launch(state.collectorJob!!) {
                                     delay(35_000)
                                     if (state.server.value == srv) {
                                         stopAll()
@@ -1924,7 +1960,7 @@ fun SendScreen(
                 // files finish above the Files list.
                 val transferring = selected.indices.filter { it !in acked && it in startedIndices }
                 val upcoming = selected.indices.filter { it !in acked && it !in startedIndices }.take(2)
-                val activeCards = (transferring + upcoming).sorted()
+                val activeCards = (transferring + upcoming).distinct().sorted()
                 items(activeCards, key = { "card-$it" }) { i ->
                     val current = selected.getOrNull(i) ?: return@items
                     SendFileCard(
@@ -2079,7 +2115,7 @@ fun SendScreen(
         // card per file. Files sharing a top folder group together;
         // a lone file still shows on its own row.
         items(groups.entries.toList(), key = { (folder, files) ->
-            if (files.size == 1) files[0].key else "folder:$folder"
+            if (files.size == 1) "file:" + files[0].key else "folder:$folder"
         }) { (folder, files) ->
             if (files.size == 1) {
                 val item = files[0]
@@ -2796,6 +2832,26 @@ fun SendScreen(
                     )
                     Button(onClick = { pairAgain() }) { Text("Pair again") }
                     OutlinedButton(onClick = { cancelTransfer() }) { Text("Cancel") }
+                }
+            }
+        }
+    }
+
+    // 2.3.43: Bluetooth receiver confirmation, before any
+    // session secret is sent to that device.
+    btConfirm?.let { (who, decision) ->
+        Dialog(onDismissRequest = { decision.complete(false) }) {
+            Card {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Bluetooth connection", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "$who wants to receive this transfer. Allow only if this is the phone you are sending to.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { decision.complete(false) }) { Text("Deny") }
+                        Button(onClick = { decision.complete(true) }) { Text("Allow") }
+                    }
                 }
             }
         }

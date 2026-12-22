@@ -797,8 +797,23 @@ fun ReceiveScreen(
             val found = hosts.map { host ->
                 async {
                     val trial = desc.copy(host = host)
-                    val m = TransferClient.probeManifest(trial, connectTimeoutMs = 700, network = network)
-                    if (m != null) host to m else null
+                    // 2.3.43: with a session key, identify the
+                    // sender by HMAC proof; the token/key never
+                    // go to the 254 probed hosts. Legacy QRs keep
+                    // the manifest probe.
+                    if (desc.key.isNotBlank()) {
+                        if (TransferClient.probeHost(trial, connectTimeoutMs = 700, network = network)) {
+                            val m = try {
+                                TransferClient.downloadManifest(trial, connectTimeoutMs = 700, network = network)
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (m != null) host to m else null
+                        } else null
+                    } else {
+                        val m = TransferClient.probeManifest(trial, connectTimeoutMs = 700, network = network)
+                        if (m != null) host to m else null
+                    }
                 }
             }.awaitAll().firstOrNull { it != null }
             if (found != null) return@coroutineScope found.second to found.first
@@ -1858,7 +1873,7 @@ fun ReceiveScreen(
             adapter.cancelDiscovery()
         } catch (_: Exception) {
         }
-        btStatus = "Connecting to ${device.name ?: device.address} over Bluetooth…"
+        btStatus = "Connecting to ${try { device.name } catch (_: SecurityException) { null } ?: device.address} over Bluetooth…"
         scope.launch(Dispatchers.IO) {
             val myHello = BluetoothHello(
                 ips = localIpv4Addresses(),
@@ -1900,7 +1915,7 @@ fun ReceiveScreen(
                     session = peer.session, host = peer.ips.first(),
                     port = peer.port, token = peer.token,
                     expiresAt = peer.expiresAt, senderName = peer.senderName,
-                    extraHosts = peer.ips
+                    extraHosts = peer.ips, key = peer.key
                 )
                 descriptor = desc
                 btStatus = "Bluetooth handshake done — trying ${peer.ips.size} addresses…"
@@ -2407,7 +2422,7 @@ fun ReceiveScreen(
                                         onClick = { connectBluetoothDevice(device) },
                                         enabled = !btConnecting
                                     ) {
-                                        Text(device.name ?: device.address)
+                                        Text(try { device.name } catch (_: SecurityException) { null } ?: device.address)
                                     }
                                 }
                                 if (btScanning) {

@@ -318,15 +318,25 @@ class MainActivity : ComponentActivity() {
         val action = intent.action ?: return
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val uris = mutableListOf<Uri>()
-        if (action == Intent.ACTION_SEND) {
-            intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
-        } else {
-            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+        // 2.3.43: exported share intent: a hostile/broken sender
+        // can put the wrong type in EXTRA_STREAM and crash the
+        // parcelable read. Guard the whole extraction.
+        try {
+            if (action == Intent.ACTION_SEND) {
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
+            } else {
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+            }
+        } catch (_: Exception) {
         }
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
         lifecycleScope.launch(Dispatchers.IO) {
-            val files = uris.mapNotNull { uri ->
-                val doc = DocumentFile.fromSingleUri(this@MainActivity, uri) ?: return@mapNotNull null
+            val files = uris.take(1000).mapNotNull { uri ->
+                val doc = try {
+                    DocumentFile.fromSingleUri(this@MainActivity, uri)
+                } catch (_: Exception) {
+                    null
+                } ?: return@mapNotNull null
                 val name = doc.name ?: return@mapNotNull null
                 val size = doc.length()
                 val parent = doc.parentFile?.name?.takeIf {

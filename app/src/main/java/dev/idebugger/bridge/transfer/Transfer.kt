@@ -72,15 +72,24 @@ data class TransferDescriptor(
     // tells the receiver exactly where to resume, even if the
     // receiver app was closed and reopened. Old QR codes have no
     // field, so this defaults to 0 (start from the beginning).
-    val doneCount: Int = 0
+    val doneCount: Int = 0,
+    // 2.3.43: protocol v2 session key (base64, 32 bytes). In the
+    // QR and the confirmed Bluetooth hello only; never sent over
+    // the network. Empty = old sender, legacy plain protocol.
+    val key: String = ""
 ) {
     fun toQrPayload(): String = Json.encodeToString(this)
     val isDirect: Boolean get() = DirectMode.fromWire(mode) != DirectMode.SAME_WIFI
     companion object {
         fun fromQrPayload(payload: String): TransferDescriptor? = try {
+            // 2.3.43: hostile QR: bound size and field sanity
+            // before anything trusts the values.
+            if (payload.length > 8192) throw IllegalArgumentException("payload too large")
             val d = Json { ignoreUnknownKeys = true }.decodeFromString<TransferDescriptor>(payload)
-            if (d.v != 1 || d.session.isBlank() || d.host.isBlank() || d.port <= 0 ||
-                d.token.isBlank() || (d.isDirect && d.ssid.isNullOrBlank())
+            if (d.v != 1 || d.session.isBlank() || d.host.isBlank() || d.port !in 1..65535 ||
+                d.token.isBlank() || d.fileCount < 0 || d.totalBytes < 0 ||
+                d.doneCount < 0 || (d.key.isNotEmpty() && BridgeCrypto.keyBytes(d.key) == null) ||
+                (d.isDirect && d.ssid.isNullOrBlank())
             ) null else d
         } catch (e: Exception) {
             null
@@ -360,8 +369,10 @@ class TransferServer(
     private val token: String,
     private val expiresAtMs: Long,
     private val fileCount: Int,
-    private val totalBytes: Long
+    private val totalBytes: Long,
+    private val sessionKey: ByteArray? = null
 ) {
+    private val seenNonces = mutableSetOf<String>()
     // 1.0.9: DISCONNECTED means the receiver dropped mid-transfer.
     // The session stays alive so it can pair again and resume.
     enum class State { WAITING, DOWNLOADING, PAUSED, DISCONNECTED, COMPLETED, FAILED, EXPIRED, CANCELLED }
@@ -440,7 +451,10 @@ class TransferServer(
             session = sessionId, host = localIpv4Address() ?: "0.0.0.0",
             port = port, token = token, expiresAt = expiresAtMs,
             fileCount = fileCount, totalBytes = totalBytes,
-            senderName = senderName, doneCount = doneCount()
+            senderName = senderName, doneCount = doneCount(),
+            key = sessionKey?.let {
+                java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it)
+            } ?: ""
         )
 
     fun descriptorFor(info: DirectNetworkInfo): TransferDescriptor = TransferDescriptor(
@@ -448,7 +462,10 @@ class TransferServer(
         expiresAt = expiresAtMs, mode = info.mode.wire, ssid = info.ssid,
         hotspotPass = info.passphrase, fileCount = fileCount, totalBytes = totalBytes,
         senderName = senderName, p2pDeviceAddress = info.p2pDeviceAddress,
-        frequencyMHz = info.frequencyMHz, doneCount = doneCount()
+        frequencyMHz = info.frequencyMHz, doneCount = doneCount(),
+        key = sessionKey?.let {
+            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it)
+        } ?: ""
     )
 
     // 1.0.15: stall watchdog. A file stream that stops moving bytes
@@ -593,9 +610,15 @@ class TransferServer(
             val input = BufferedInputStream(client.getInputStream())
             val requestLine = readLine(input) ?: return
             lastActivityMs = System.currentTimeMillis()
+            val headers = mutableMapOf<String, String>()
             var line: String?
             do {
                 line = readLine(input)
+                val colon = line?.indexOf(':') ?: -1
+                if (line != null && colon > 0) {
+                    headers[line.substring(0, colon).trim().lowercase()] =
+                        line.substring(colon + 1).trim()
+                }
             } while (line != null && line.isNotEmpty())
             val parts = requestLine.split(" ")
             if (parts.size < 2 || parts[0] != "GET") {
@@ -608,7 +631,33 @@ class TransferServer(
                 val kv = it.split("=", limit = 2)
                 if (kv.size == 2) kv[0] to kv[1] else null
             }.toMap()
-            if (params["token"] != token) {
+            // 2.3.43: /probe needs no credential in either
+            // direction: the receiver sends a nonce, the sender
+            // proves it holds the session key with an HMAC. The
+            // sweep uses this instead of spraying the token at
+            // every host on the subnet.
+            if (path == "/probe") {
+                val nonce = params["nonce"] ?: ""
+                val key = sessionKey
+                if (key == null || nonce.isEmpty() || nonce.length > 64) {
+                    writeResponse(client, 404, "Not Found", ByteArray(0)); return
+                }
+                val proof = BridgeCrypto.hmacHex(key, "probe:$nonce")
+                writeResponse(client, 200, "OK", proof.toByteArray(Charsets.UTF_8))
+                return
+            }
+            // 2.3.43: v2 requests carry an HMAC auth header and
+            // no token at all. Legacy token-in-URL is accepted
+            // only from old receivers; a new receiver never puts
+            // the token on the wire, so there is nothing to sniff.
+            val authHeader = headers[BridgeCrypto.AUTH_HEADER.lowercase()]
+            val v2 = sessionKey != null && authHeader != null
+            val authed = if (v2) {
+                BridgeCrypto.verifyAuth(sessionKey!!, path, authHeader, seenNonces)
+            } else {
+                params["token"] == token
+            }
+            if (!authed) {
                 writeResponse(client, 404, "Not Found", ByteArray(0)); return
             }
             if (!downloading && !receiverPaused && System.currentTimeMillis() > expiresAtMsMutable) {
@@ -647,11 +696,18 @@ class TransferServer(
                         },
                         synchronized(ackedIndices) { ackedIndices.sorted() }
                     )
-                    val body = Json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
+                    val plain = Json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
+                    val body = if (v2) BridgeCrypto.encrypt(sessionKey!!, plain) else plain
                     writeResponse(client, 200, "OK", body, "application/json")
                 }
                 "/ack" -> {
                     val index = params["i"]?.toIntOrNull() ?: run {
+                        writeResponse(client, 400, "Bad Request", ByteArray(0)); return
+                    }
+                    // 2.3.43: an out-of-range ack used to inflate
+                    // the acked set until size >= files marked the
+                    // transfer COMPLETED with nothing delivered.
+                    if (index !in files.indices) {
                         writeResponse(client, 400, "Bad Request", ByteArray(0)); return
                     }
                     ackedIndices.add(index)
@@ -768,8 +824,16 @@ class TransferServer(
                     // screen can show one card per active file.
                     activeFileClients.add(client)
                     lastChunkMs = System.currentTimeMillis()
-                    val header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
-                        "Content-Length: ${item.size}\r\nConnection: close\r\n\r\n"
+                    // 2.3.43: v2 streams AES-GCM frames; no
+                    // Content-Length, the receiver reads frames
+                    // to end of stream and checks the hash.
+                    val header = if (v2) {
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
+                            "X-Bridge-Encrypted: 1\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
+                            "Content-Length: ${item.size}\r\nConnection: close\r\n\r\n"
+                    }
                     client.getOutputStream().write(header.toByteArray(Charsets.UTF_8))
                     // 1.0.9: a resumed file is sent again from scratch,
                     // so this file's sent count resets first, or the
@@ -789,7 +853,11 @@ class TransferServer(
                     openFile(item).use { fileIn ->
                         var n: Int
                         while (fileIn.read(buf).also { n = it } != -1) {
-                            client.getOutputStream().write(buf, 0, n)
+                            if (v2) {
+                                BridgeCrypto.writeFrame(client.getOutputStream(), sessionKey!!, buf, n)
+                            } else {
+                                client.getOutputStream().write(buf, 0, n)
+                            }
                             lastChunkMs = System.currentTimeMillis()
                             lastActivityMs = lastChunkMs
                             val soFar = synchronized(progressLock) {
@@ -886,8 +954,14 @@ class TransferServer(
     fun stop() {
         if (stopped.compareAndSet(false, true)) {
             try { serverSocket?.close() } catch (_: IOException) { }
+            // 2.3.43: cancel actually stops transfers: close the
+            // in-flight file streams too, not just the listener.
+            val active = synchronized(activeFileClients) { activeFileClients.toList() }
+            active.forEach { try { it.close() } catch (_: IOException) { } }
+            downloading = false
+            receiverPaused = false
             if (_state.value == State.WAITING || _state.value == State.DOWNLOADING ||
-                _state.value == State.DISCONNECTED
+                _state.value == State.DISCONNECTED || _state.value == State.PAUSED
             ) {
                 _state.value = State.CANCELLED
             }
@@ -927,12 +1001,19 @@ object TransferClient {
     // 1.0.21: the connection of the file being downloaded right now,
     // so Cancel can abort it at once instead of waiting for the read
     // timeout. Only one download runs at a time on the receiver.
+    // 2.3.43: every in-flight connection, not one slot: up to 3
+    // files download at once and Cancel must abort all of them.
+    private val activeConnections =
+        java.util.Collections.synchronizedSet(mutableSetOf<java.net.HttpURLConnection>())
+
     @Volatile
     private var activeConnection: java.net.HttpURLConnection? = null
 
     /** Abort the download in flight, if any. The blocked read throws
      * and the retry loop sees the cancel flag and stops. */
     fun cancelActive() {
+        val all = synchronized(activeConnections) { activeConnections.toList() }
+        all.forEach { try { it.disconnect() } catch (_: Exception) { } }
         try { activeConnection?.disconnect() } catch (_: Exception) { }
     }
 
@@ -966,7 +1047,44 @@ object TransferClient {
         connection.connectTimeout = connectTimeoutMs
         connection.readTimeout = 120_000
         connection.requestMethod = "GET"
+        // 2.3.43: v2 auth. The HMAC covers the path only; the
+        // token never appears in the URL or anywhere on the wire.
+        BridgeCrypto.keyBytes(descriptor.key)?.let { key ->
+            connection.setRequestProperty(
+                BridgeCrypto.AUTH_HEADER,
+                BridgeCrypto.authHeader(key, path.substringBefore("?"))
+            )
+        }
         return connection
+    }
+
+    /** 2.3.43: request path with the legacy token only when the
+     * descriptor has no session key (old sender). */
+    private fun authedPath(descriptor: TransferDescriptor, path: String): String =
+        if (descriptor.key.isNotBlank()) path
+        else path + (if ("?" in path) "&" else "?") + "token=${descriptor.token}"
+
+    /** 2.3.43: identify the sender without sending any secret:
+     * nonce out, HMAC proof back. True only for the real sender. */
+    fun probeHost(descriptor: TransferDescriptor, connectTimeoutMs: Int = 700, network: Network? = null): Boolean {
+        val key = BridgeCrypto.keyBytes(descriptor.key) ?: return false
+        val nonce = BridgeCrypto.newKey().take(22)
+        return try {
+            val url = java.net.URL("http://${descriptor.host}:${descriptor.port}/probe?nonce=$nonce")
+            val connection = (if (network != null) network.openConnection(url)
+                else url.openConnection()) as java.net.HttpURLConnection
+            connection.connectTimeout = connectTimeoutMs
+            connection.readTimeout = connectTimeoutMs
+            try {
+                connection.responseCode == 200 &&
+                    connection.inputStream.readBytes().toString(Charsets.UTF_8).trim() ==
+                    BridgeCrypto.hmacHex(key, "probe:$nonce")
+            } finally {
+                connection.disconnect()
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun downloadManifest(
@@ -986,11 +1104,15 @@ object TransferClient {
         val deadline = System.currentTimeMillis() + retryBudgetMs
         var lastError: DownloadException? = null
         while (true) {
-            val connection = get(descriptor, "/manifest?token=${descriptor.token}", connectTimeoutMs, network)
+            val connection = get(descriptor, authedPath(descriptor, "/manifest"), connectTimeoutMs, network)
             try {
                 val code = connection.responseCode
                 if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
-                val json = connection.inputStream.readBytes().toString(Charsets.UTF_8)
+                val raw = connection.inputStream.readBytes()
+                val key = BridgeCrypto.keyBytes(descriptor.key)
+                val json = if (key != null) {
+                    BridgeCrypto.decrypt(key, raw).toString(Charsets.UTF_8)
+                } else raw.toString(Charsets.UTF_8)
                 return Json { ignoreUnknownKeys = true }.decodeFromString<PackageManifest>(json)
             } catch (e: java.net.SocketTimeoutException) {
                 lastError = DownloadException(
@@ -1032,7 +1154,7 @@ object TransferClient {
      * everything it has when it reconnects to resume. */
     fun ack(descriptor: TransferDescriptor, index: Int, network: Network? = null) {
         try {
-            val connection = get(descriptor, "/ack?token=${descriptor.token}&i=$index", network = network)
+            val connection = get(descriptor, authedPath(descriptor, "/ack?i=$index"), network = network)
             try { connection.responseCode } catch (_: Exception) { } finally { connection.disconnect() }
         } catch (_: Exception) { }
     }
@@ -1048,7 +1170,7 @@ object TransferClient {
      * warning forever. Never throws. */
     fun done(descriptor: TransferDescriptor, network: Network? = null): Boolean {
         return try {
-            val connection = get(descriptor, "/done?token=${descriptor.token}", network = network)
+            val connection = get(descriptor, authedPath(descriptor, "/done"), network = network)
             try { connection.responseCode == 200 } catch (_: Exception) { false } finally { connection.disconnect() }
         } catch (_: Exception) { false }
     }
@@ -1059,7 +1181,7 @@ object TransferClient {
      * Never throws; a failure is just a missed ping. */
     fun ping(descriptor: TransferDescriptor, network: Network? = null, paused: Boolean = false): Boolean {
         return try {
-            val connection = get(descriptor, "/ping?token=${descriptor.token}&paused=${if (paused) 1 else 0}", connectTimeoutMs = 5_000, network = network, ignoreExpiry = true)
+            val connection = get(descriptor, authedPath(descriptor, "/ping?paused=${if (paused) 1 else 0}"), connectTimeoutMs = 5_000, network = network, ignoreExpiry = true)
             try { connection.responseCode == 200 } catch (_: Exception) { false } finally { connection.disconnect() }
         } catch (_: Exception) {
             false
@@ -1072,7 +1194,7 @@ object TransferClient {
      * same state every 10s, and an old sender just 404s. */
     fun pause(descriptor: TransferDescriptor, paused: Boolean, network: Network? = null) {
         try {
-            val connection = get(descriptor, "/pause?token=${descriptor.token}&state=${if (paused) 1 else 0}", connectTimeoutMs = 5_000, network = network, ignoreExpiry = true)
+            val connection = get(descriptor, authedPath(descriptor, "/pause?state=${if (paused) 1 else 0}"), connectTimeoutMs = 5_000, network = network, ignoreExpiry = true)
             try { connection.responseCode } catch (_: Exception) { } finally { connection.disconnect() }
         } catch (_: Exception) { }
     }
@@ -1105,30 +1227,44 @@ object TransferClient {
         pauseGate: () -> Boolean,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): String {
-        val connection = get(descriptor, "/file?token=${descriptor.token}&i=$index", network = network)
+        val connection = get(descriptor, authedPath(descriptor, "/file?i=$index"), network = network)
         // 1.0.9: a dead connection must surface in ~30s, not 120s,
         // so the disconnect popup appears while it still matters.
         connection.readTimeout = 30_000
         activeConnection = connection
+        activeConnections.add(connection)
         try {
             val code = connection.responseCode
             if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
+            val encrypted = connection.getHeaderField("X-Bridge-Encrypted") == "1"
+            val key = BridgeCrypto.keyBytes(descriptor.key)
+            if (encrypted && key == null) throw DownloadException("Encrypted stream without a session key")
             val total = connection.contentLengthLong.takeIf { it > 0 } ?: 0L
             var downloaded = 0L
             val hash = xxHashFactory.newStreamingHash64(0)
             val buf = ByteArray(IO_BUFFER_SIZE)
             connection.inputStream.use { input ->
-                var n: Int
                 while (true) {
                     // 2.3.42: pause holds the stream between
                     // chunks. Cancel breaks the hold through
                     // cancelActive disconnecting, and the gate
                     // itself opens on cancel (caller-side).
                     while (pauseGate()) Thread.sleep(200)
-                    n = input.read(buf)
-                    if (n == -1) break
-                    hash.update(buf, 0, n)
-                    output.write(buf, 0, n)
+                    val chunk: ByteArray
+                    val n: Int
+                    if (encrypted) {
+                        // 2.3.43: AES-GCM frames; a spoofed or
+                        // tampered stream fails the tag here.
+                        val frame = BridgeCrypto.readFrame(input, key!!) ?: break
+                        chunk = frame
+                        n = frame.size
+                    } else {
+                        n = input.read(buf)
+                        if (n == -1) break
+                        chunk = buf
+                    }
+                    hash.update(chunk, 0, n)
+                    output.write(chunk, 0, n)
                     downloaded += n
                     onProgress(downloaded, total)
                 }
@@ -1147,6 +1283,7 @@ object TransferClient {
             )
         } finally {
             activeConnection = null
+            activeConnections.remove(connection)
             connection.disconnect()
         }
     }
