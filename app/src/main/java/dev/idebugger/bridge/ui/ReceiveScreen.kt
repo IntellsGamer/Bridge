@@ -2577,12 +2577,18 @@ fun ReceiveScreen(
                         disconnected = false
                         downloadCancelled.set(true)
                         TransferClient.cancelActive()
-                        TransferService.stop(context)
-                        completedIndices.clear()
-                        joiner.release()
-                        p2pClient.release()
-                        phase = ReceivePhase.SCANNING
-                        descriptor = null
+                        // 2.3.55: join before reopening scanner.
+                        val job = state.downloadJob
+                        scope.launch {
+                            job?.cancel()
+                            job?.join()
+                            TransferService.stop(context)
+                            completedIndices.clear()
+                            joiner.release()
+                            p2pClient.release()
+                            phase = ReceivePhase.SCANNING
+                            descriptor = null
+                        }
                     }) { Text("Cancel") }
                 }
             }
