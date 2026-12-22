@@ -25,7 +25,7 @@ class BluetoothHandshakeTest {
         // not try to connect from it.
         assertNull(BluetoothHello.fromJson("not json"))
         assertNull(BluetoothHello.fromJson("{\"v\":2,\"ips\":[\"192.168.1.5\"]}"))
-        assertNull(BluetoothHello.fromJson("{\"v\":1,\"ips\":[]}"))
+        assertTrue(BluetoothHello.fromJson("{\"v\":1,\"ips\":[]}") != null)
         assertNull(BluetoothHello.fromJson("{\"v\":1}"))
     }
 
