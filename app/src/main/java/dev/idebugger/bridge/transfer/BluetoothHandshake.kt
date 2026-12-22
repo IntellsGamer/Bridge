@@ -229,6 +229,8 @@ object BluetoothHandshake {
                             writeHello(out, myHello)
                             peer
                         }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (_: Exception) {
                             null
                         }
@@ -241,6 +243,7 @@ object BluetoothHandshake {
                         }
                     }
                 } finally {
+                    acceptKiller.cancel()
                     server = null
                     try {
                         srv.close()
@@ -281,6 +284,8 @@ object BluetoothHandshake {
                     writeHello(out, myHello)
                     readBoundedLine(inp)?.let { BluetoothHello.fromJson(it) }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 null
             }
