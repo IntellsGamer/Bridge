@@ -905,6 +905,9 @@ fun SendScreen(
                         apkPath = info.sourceDir
                     )
                 }
+                // 2.3.52: one entry per package; multiple launcher
+                // activities duplicate the LazyColumn key and crash.
+                .distinctBy { it.packageName }
                 .sortedBy { it.label.lowercase() }
             withContext(Dispatchers.Main) { installedApps = apps }
         }
