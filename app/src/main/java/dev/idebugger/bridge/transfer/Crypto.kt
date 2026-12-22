@@ -39,6 +39,15 @@ object BridgeCrypto {
         null
     }
 
+    /** 2.3.47: HKDF-style subkeys so auth, probe and encryption
+     * never share key material (probe was an HMAC oracle for
+     * the auth key). */
+    fun subkey(key: ByteArray, label: String): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal("bridge-v2:$label".toByteArray(Charsets.UTF_8))
+    }
+
     fun hmacHex(key: ByteArray, message: String): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
@@ -52,7 +61,7 @@ object BridgeCrypto {
         SecureRandom().nextBytes(nonceBytes)
         val nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(nonceBytes)
         val ts = System.currentTimeMillis() / 1000
-        return "$nonce.$ts.${hmacHex(key, "$path:$nonce:$ts")}"
+        return "$nonce.$ts.${hmacHex(subkey(key, "auth"), "$path:$nonce:$ts")}"
     }
 
     /** Verify an auth header. [seenNonces] is the server's replay
@@ -70,7 +79,7 @@ object BridgeCrypto {
         val ts = tsRaw.toLongOrNull() ?: return false
         val now = System.currentTimeMillis() / 1000
         if (kotlin.math.abs(now - ts) > 120) return false
-        val expected = hmacHex(key, "$path:$nonce:$ts")
+        val expected = hmacHex(subkey(key, "auth"), "$path:$nonce:$ts")
         if (!MessageDigest.isEqual(
                 expected.toByteArray(Charsets.UTF_8),
                 mac.toByteArray(Charsets.UTF_8)
@@ -83,39 +92,44 @@ object BridgeCrypto {
         return true
     }
 
-    fun encrypt(key: ByteArray, plain: ByteArray): ByteArray {
+    fun encrypt(key: ByteArray, plain: ByteArray, aad: String = ""): ByteArray {
         val nonce = ByteArray(12)
         SecureRandom().nextBytes(nonce)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        cipher.init(
+            Cipher.ENCRYPT_MODE, SecretKeySpec(subkey(key, "enc"), "AES"),
+            GCMParameterSpec(128, nonce)
+        )
+        if (aad.isNotEmpty()) cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
         return nonce + cipher.doFinal(plain)
     }
 
-    fun decrypt(key: ByteArray, data: ByteArray): ByteArray {
+    fun decrypt(key: ByteArray, data: ByteArray, aad: String = ""): ByteArray {
         require(data.size > 12 + 16) { "ciphertext too short" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
-            Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"),
+            Cipher.DECRYPT_MODE, SecretKeySpec(subkey(key, "enc"), "AES"),
             GCMParameterSpec(128, data.copyOfRange(0, 12))
         )
+        if (aad.isNotEmpty()) cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
         return cipher.doFinal(data.copyOfRange(12, data.size))
     }
 
     /** Write [plain] as length-prefixed AES-GCM frames. Returns
      * bytes of plaintext written by the caller loop helper. */
-    fun writeFrame(out: OutputStream, key: ByteArray, plain: ByteArray, length: Int) {
+    fun writeFrame(out: OutputStream, key: ByteArray, plain: ByteArray, length: Int, aad: String = "") {
         // Split oversized writes so a frame never exceeds the
         // reader's cap.
         var done = 0
         while (done < length) {
             val n = minOf(FRAME_PLAIN, length - done)
-            writeOneFrame(out, key, plain.copyOfRange(done, done + n))
+            writeOneFrame(out, key, plain.copyOfRange(done, done + n), aad)
             done += n
         }
     }
 
-    private fun writeOneFrame(out: OutputStream, key: ByteArray, plain: ByteArray) {
-        val sealed = encrypt(key, plain)
+    private fun writeOneFrame(out: OutputStream, key: ByteArray, plain: ByteArray, aad: String) {
+        val sealed = encrypt(key, plain, aad)
         out.write(
             byteArrayOf(
                 (sealed.size ushr 24).toByte(), (sealed.size ushr 16).toByte(),
@@ -127,7 +141,7 @@ object BridgeCrypto {
 
     /** Read one frame; null at clean end of stream. Throws on a
      * truncated or oversized frame, or a GCM tag mismatch. */
-    fun readFrame(input: InputStream, key: ByteArray): ByteArray? {
+    fun readFrame(input: InputStream, key: ByteArray, aad: String = ""): ByteArray? {
         val header = ByteArray(4)
         var read = 0
         while (read < 4) {
@@ -150,6 +164,6 @@ object BridgeCrypto {
             if (n == -1) throw java.io.IOException("Truncated frame")
             read += n
         }
-        return decrypt(key, sealed)
+        return decrypt(key, sealed, aad)
     }
 }

@@ -661,7 +661,7 @@ class TransferServer(
                 if (key == null || nonce.isEmpty() || nonce.length > 64) {
                     writeResponse(client, 404, "Not Found", ByteArray(0)); return
                 }
-                val proof = BridgeCrypto.hmacHex(key, "probe:$nonce")
+                val proof = BridgeCrypto.hmacHex(BridgeCrypto.subkey(key, "probe"), "probe:$nonce")
                 writeResponse(client, 200, "OK", proof.toByteArray(Charsets.UTF_8))
                 return
             }
@@ -719,7 +719,7 @@ class TransferServer(
                         synchronized(ackedIndices) { ackedIndices.sorted() }
                     )
                     val plain = Json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
-                    val body = if (v2) BridgeCrypto.encrypt(sessionKey!!, plain) else plain
+                    val body = if (v2) BridgeCrypto.encrypt(sessionKey!!, plain, "manifest") else plain
                     writeResponse(client, 200, "OK", body, "application/json")
                 }
                 "/ack" -> {
@@ -880,6 +880,7 @@ class TransferServer(
                     _sentBytes.value = totalSentBytes()
                     _sentByIndexFlow.value = synchronized(progressLock) { sentByIndex.toMap() }
                     val buf = ByteArray(IO_BUFFER_SIZE)
+                    var frameCounter = 0L
                     openFile(item).use { fileIn ->
                         var toSkip = offset
                         while (toSkip > 0) {
@@ -892,7 +893,7 @@ class TransferServer(
                         var n: Int
                         while (fileIn.read(buf).also { n = it } != -1) {
                             if (v2) {
-                                BridgeCrypto.writeFrame(client.getOutputStream(), sessionKey!!, buf, n)
+                                BridgeCrypto.writeFrame(client.getOutputStream(), sessionKey!!, buf, n, "f:$index:${frameCounter++}")
                             } else {
                                 client.getOutputStream().write(buf, 0, n)
                             }
@@ -1116,8 +1117,8 @@ object TransferClient {
             connection.readTimeout = connectTimeoutMs
             try {
                 connection.responseCode == 200 &&
-                    connection.inputStream.readBytes().toString(Charsets.UTF_8).trim() ==
-                    BridgeCrypto.hmacHex(key, "probe:$nonce")
+                    connection.inputStream.readNBytes(256).toString(Charsets.UTF_8).trim() ==
+                    BridgeCrypto.hmacHex(BridgeCrypto.subkey(key, "probe"), "probe:$nonce")
             } finally {
                 connection.disconnect()
             }
@@ -1151,7 +1152,7 @@ object TransferClient {
                 if (raw.size > 16 * 1024 * 1024) throw DownloadException("Manifest too large")
                 val key = BridgeCrypto.keyBytes(descriptor.key)
                 val json = if (key != null) {
-                    BridgeCrypto.decrypt(key, raw).toString(Charsets.UTF_8)
+                    BridgeCrypto.decrypt(key, raw, "manifest").toString(Charsets.UTF_8)
                 } else raw.toString(Charsets.UTF_8)
                 return Json { ignoreUnknownKeys = true }.decodeFromString<PackageManifest>(json)
             } catch (e: java.net.SocketTimeoutException) {
@@ -1293,6 +1294,7 @@ object TransferClient {
             var downloaded = resumeOffset
             val hash = xxHashFactory.newStreamingHash64(0)
             val buf = ByteArray(IO_BUFFER_SIZE)
+            var frameCounter = 0L
             connection.inputStream.use { input ->
                 while (true) {
                     // 2.3.42: pause holds the stream between
@@ -1305,7 +1307,7 @@ object TransferClient {
                     if (encrypted) {
                         // 2.3.43: AES-GCM frames; a spoofed or
                         // tampered stream fails the tag here.
-                        val frame = BridgeCrypto.readFrame(input, key!!) ?: break
+                        val frame = BridgeCrypto.readFrame(input, key!!, "f:$index:${frameCounter++}") ?: break
                         chunk = frame
                         n = frame.size
                     } else {

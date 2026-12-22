@@ -149,7 +149,21 @@ object ApkInstaller {
                             }
                             for (entry in entries) {
                                 session.openWrite(entry.name.substringAfterLast('/'), 0, entry.size).use { out ->
-                                    zip.getInputStream(entry).use { it.copyTo(out) }
+                                    zip.getInputStream(entry).use { input ->
+                                        // Bounded copy: declared zip
+                                        // size can lie.
+                                        val buf = ByteArray(256 * 1024)
+                                        var copied = 0L
+                                        while (true) {
+                                            val n = input.read(buf)
+                                            if (n == -1) break
+                                            copied += n
+                                            if (copied > entry.size.coerceAtLeast(0) + 1024 * 1024) {
+                                                throw Exception("APK entry larger than declared")
+                                            }
+                                            out.write(buf, 0, n)
+                                        }
+                                    }
                                     session.fsync(out)
                                 }
                             }

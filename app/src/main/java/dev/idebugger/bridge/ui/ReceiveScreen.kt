@@ -174,9 +174,13 @@ private fun openReceivedFile(
     }
     val file = java.io.File(destDir, path)
     if (!file.exists()) return
-    val uri = androidx.core.content.FileProvider.getUriForFile(
-        context, "${context.packageName}.fileprovider", file
-    )
+    val uri = try {
+        androidx.core.content.FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", file
+        )
+    } catch (_: IllegalArgumentException) {
+        return
+    }
     val mime = android.webkit.MimeTypeMap.getSingleton()
         .getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
     val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
@@ -1903,10 +1907,10 @@ fun ReceiveScreen(
         }
         btStatus = "Connecting to ${try { device.name } catch (_: SecurityException) { null } ?: device.address} over Bluetooth…"
         scope.launch(Dispatchers.IO) {
-            val myHello = BluetoothHello(
-                ips = localIpv4Addresses(),
-                senderName = Build.MODEL
-            )
+            // 2.3.47: receiver hello carries no addresses; the
+            // sender does not need them and they only leak LAN
+            // topology to whoever is listening.
+            val myHello = BluetoothHello(senderName = Build.MODEL)
             val peer = BluetoothHandshake.connectAndExchange(device, myHello)
             withContext(Dispatchers.Main) {
                 btConnecting = false

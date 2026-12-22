@@ -117,6 +117,9 @@ class FileDest(val base: File) : ReceiveDest {
     override fun exists(relativePath: String): Boolean = File(base, relativePath).exists()
     override fun length(relativePath: String): Long = File(base, relativePath).length()
     override fun isInside(relativePath: String): Boolean {
+        // 2.3.47: bidi controls in a received filename spoof
+        // its extension in every file manager. Reject the path.
+        if (relativePath.any { it.code in 0x202A..0x202E || it.code in 0x2066..0x2069 }) return false
         return try {
             val out = File(base, relativePath).canonicalFile
             val root = base.canonicalFile.path
@@ -181,7 +184,7 @@ class FileDest(val base: File) : ReceiveDest {
                 fos.fd.sync()
                 h
             }
-            val wholeOk = if (expectedXxhash.isEmpty()) true
+            val wholeOk = if (expectedXxhash.isEmpty()) expectedSize <= 0 || part.length() == expectedSize
                 else if (offset == 0L) actual == expectedXxhash
                 else (try { xxhashFile(part) } catch (_: Exception) { "" }) == expectedXxhash
             if (!wholeOk) {
@@ -360,6 +363,7 @@ class TreeDest(
     override fun length(relativePath: String): Long = findFile(relativePath)?.length() ?: -1L
 
     override fun isInside(relativePath: String): Boolean {
+        if (relativePath.any { it.code in 0x202A..0x202E || it.code in 0x2066..0x2069 }) return false
         if (relativePath.startsWith("/") || relativePath.startsWith("\\")) return false
         return relativePath.split("/", "\\").none { it == ".." || it.isEmpty() }
     }
@@ -440,7 +444,7 @@ class TreeDest(
                 .openOutputStream(doc.uri, if (offset > 0) "wa" else "w")
                 ?.use { write(it, offset) }
                 ?: return false
-            val wholeOk = if (expectedXxhash.isEmpty()) true
+            val wholeOk = if (expectedXxhash.isEmpty()) expectedSize <= 0 || part.length() == expectedSize
                 else if (offset == 0L) actual == expectedXxhash
                 else (hash("$relativePath.part") ?: "") == expectedXxhash
             if (!wholeOk) {
