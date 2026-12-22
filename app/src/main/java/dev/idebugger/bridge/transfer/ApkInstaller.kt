@@ -134,6 +134,7 @@ object ApkInstaller {
                 val sessionId = installer.createSession(params)
                 val session = installer.openSession(sessionId)
                 var committed = false
+                var resultReceiver: BroadcastReceiver? = null
                 try {
                     if (file.name.endsWith(".apks", ignoreCase = true)) {
                         ZipFile(file).use { zip ->
@@ -261,6 +262,7 @@ object ApkInstaller {
                     // 2.3.70: not-exported on every API level; the
                     // pre-33 default let any app fake install
                     // success with a spoofed broadcast.
+                    resultReceiver = receiver
                     androidx.core.content.ContextCompat.registerReceiver(
                         context,
                         receiver,
@@ -272,6 +274,9 @@ object ApkInstaller {
                 } catch (e: Exception) {
                     if (!committed) {
                         try { session.abandon() } catch (_: Exception) { }
+                        resultReceiver?.let {
+                            try { context.unregisterReceiver(it) } catch (_: Exception) { }
+                        }
                     }
                     throw e
                 } finally {
