@@ -1620,7 +1620,7 @@ fun ReceiveScreen(
                 if (running.isNotEmpty()) {
                     // 2.3.62: cancel first on every exit path, and
                     // a cancelled deferred must not skip cleanup.
-                    if (downloadCancelled.get() || disconnectedMidway ||
+                    if (downloadCancelled.get() || disconnectedMidway || storageFailed ||
                         keepAliveFailures.get() >= 2
                     ) {
                         for ((_, deferred) in running) deferred.cancel()
