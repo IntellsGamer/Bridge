@@ -1615,6 +1615,13 @@ fun ReceiveScreen(
                 if (downloadCancelled.get() || keepAliveFailures.get() >= 2) {
                     for ((_, deferred) in running) deferred.cancel()
                 }
+                // 2.3.61: await every parallel deferred, whatever
+                // path broke the loop, so no write outlives the run.
+                if (running.isNotEmpty()) {
+                    kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                        running.values.awaitAll()
+                    }
+                }
                 // 2.2.0: safe-disconnect drain (Quick Share). The files
                 // are all here; give the sender one final complete ack
                 // set and a second to process it before the receiver
