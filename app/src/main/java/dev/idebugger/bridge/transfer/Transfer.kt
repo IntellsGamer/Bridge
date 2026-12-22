@@ -719,7 +719,7 @@ class TransferServer(
                         synchronized(ackedIndices) { ackedIndices.sorted() }
                     )
                     val plain = Json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
-                    val body = if (v2) BridgeCrypto.encrypt(sessionKey!!, plain, "manifest:$session") else plain
+                    val body = if (v2) BridgeCrypto.encrypt(sessionKey!!, plain, "manifest:$sessionId") else plain
                     writeResponse(client, 200, "OK", body, "application/json")
                 }
                 "/ack" -> {
@@ -893,7 +893,7 @@ class TransferServer(
                         var n: Int
                         while (fileIn.read(buf).also { n = it } != -1) {
                             if (v2) {
-                                BridgeCrypto.writeFrame(client.getOutputStream(), sessionKey!!, buf, n, "f:$session:$index:$offset:${frameCounter++}")
+                                BridgeCrypto.writeFrame(client.getOutputStream(), sessionKey!!, buf, n, "f:$sessionId:$index:$offset:${frameCounter++}")
                             } else {
                                 client.getOutputStream().write(buf, 0, n)
                             }
