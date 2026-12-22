@@ -257,16 +257,15 @@ object ApkInstaller {
                             postResult(ok, msg)
                         }
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        context.registerReceiver(
-                            receiver,
-                            IntentFilter(ACTION_INSTALL_RESULT),
-                            Context.RECEIVER_NOT_EXPORTED
-                        )
-                    } else {
-                        @Suppress("UnspecifiedRegisterReceiverFlag")
-                        context.registerReceiver(receiver, IntentFilter(ACTION_INSTALL_RESULT))
-                    }
+                    // 2.3.70: not-exported on every API level; the
+                    // pre-33 default let any app fake install
+                    // success with a spoofed broadcast.
+                    androidx.core.content.ContextCompat.registerReceiver(
+                        context,
+                        receiver,
+                        IntentFilter(ACTION_INSTALL_RESULT),
+                        androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+                    )
                     session.commit(pending.intentSender)
                 } finally {
                     session.close()
