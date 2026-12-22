@@ -432,6 +432,9 @@ class ReceiveState {
     // 2.3.46: the running download job, so Cancel can join it
     // before the scanner reopens (rescan race).
     @Volatile var downloadJob: kotlinx.coroutines.Job? = null
+    // 2.3.56: generation guard so detached ack/done from a
+    // cancelled run cannot tear down a relaunched transfer.
+    val downloadGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     // 1.0.17: the files already received, as (path, size), so the
     // transfer screen can list them as they land, like the Send
     // page lists the files to send. A state list, so each arrival
@@ -899,6 +902,7 @@ fun ReceiveScreen(
         }
         status = if (resume) "Reconnecting to sender…" else "Connecting to sender…"
         state.downloadJob?.cancel()
+        val generation = state.downloadGeneration.incrementAndGet()
         state.downloadJob = scope.launch(Dispatchers.IO) {
             try {
                 // 2.2.6: in P2P client mode the group is the phone's
@@ -1347,7 +1351,9 @@ fun ReceiveScreen(
                             val ackNet = downloadNet()
                             scope.launch(Dispatchers.IO) {
                                 try {
-                                    TransferClient.ack(workingDesc, index, network = ackNet)
+                                    if (state.downloadGeneration.get() == generation &&
+                                        !downloadCancelled.get()
+                                    ) TransferClient.ack(workingDesc, index, network = ackNet)
                                 } catch (_: Exception) {
                                 }
                             }
