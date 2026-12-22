@@ -1105,8 +1105,16 @@ fun SendScreen(
     }
 
     fun openSelectedFile(item: SelectedFile): java.io.InputStream {
-        return if (item.filePath != null) FileInputStream(File(item.filePath))
-        else context.contentResolver.openInputStream(Uri.parse(item.uriString!!))!!
+        // 2.3.53: a revoked share grant throws SecurityException;
+        // surface as IOException so callers fail the file, not
+        // crash the process.
+        return try {
+            if (item.filePath != null) FileInputStream(File(item.filePath))
+            else context.contentResolver.openInputStream(Uri.parse(item.uriString!!))
+                ?: throw java.io.IOException("Cannot open ${item.name}")
+        } catch (e: SecurityException) {
+            throw java.io.IOException("No access to ${item.name}", e)
+        }
     }
 
     // 1.0.16: the direct-connection setup, shared by the first start
