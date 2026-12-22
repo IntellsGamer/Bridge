@@ -901,9 +901,13 @@ fun ReceiveScreen(
             state.transferStartMs = System.currentTimeMillis()
         }
         status = if (resume) "Reconnecting to sender…" else "Connecting to sender…"
-        state.downloadJob?.cancel()
+        val previousJob = state.downloadJob
+        previousJob?.cancel()
         val generation = state.downloadGeneration.incrementAndGet()
         state.downloadJob = scope.launch(Dispatchers.IO) {
+            // 2.3.58: relaunch joins the previous run first, so
+            // in-flight parallel writes finish before new ones.
+            previousJob?.join()
             try {
                 // 2.2.6: in P2P client mode the group is the phone's
                 // active Wi-Fi, so the download uses plain connections
