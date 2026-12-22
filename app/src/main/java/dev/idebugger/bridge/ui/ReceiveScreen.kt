@@ -1620,12 +1620,18 @@ fun ReceiveScreen(
                 if (running.isNotEmpty()) {
                     // 2.3.62: cancel first on every exit path, and
                     // a cancelled deferred must not skip cleanup.
-                    for ((_, deferred) in running) deferred.cancel()
+                    if (downloadCancelled.get() || disconnectedMidway ||
+                        keepAliveFailures.get() >= 2
+                    ) {
+                        for ((_, deferred) in running) deferred.cancel()
+                    }
                     kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                        kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                        if (kotlinx.coroutines.withTimeoutOrNull(30_000) {
                             running.values.forEach {
                                 try { it.await() } catch (_: Exception) {}
                             }
+                        } == null) {
+                            android.util.Log.w("Bridge", "parallel await timed out")
                         }
                     }
                 }
