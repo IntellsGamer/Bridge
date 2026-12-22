@@ -184,7 +184,7 @@ class FileDest(val base: File) : ReceiveDest {
                 fos.fd.sync()
                 h
             }
-            val wholeOk = if (expectedXxhash.isEmpty()) expectedSize <= 0 || doc.length() == expectedSize
+            val wholeOk = if (expectedXxhash.isEmpty()) expectedSize <= 0 || part.length() == expectedSize
                 else if (offset == 0L) actual == expectedXxhash
                 else (try { xxhashFile(part) } catch (_: Exception) { "" }) == expectedXxhash
             if (!wholeOk) {
