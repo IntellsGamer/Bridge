@@ -818,7 +818,7 @@ fun SendScreen(
                     val cleanName = name.filter { it.code !in 0x202A..0x202E && it.code !in 0x2066..0x2069 }.trim()
                     // 2.3.66: fail closed on an identity that is
                     // empty after stripping.
-                    if (cleanName.isEmpty() && address.isBlank()) {
+                    if (cleanName.isEmpty() || address.isBlank()) {
                         decision.complete(false)
                     } else {
                         btConfirm = (if (address.isBlank()) cleanName else "$cleanName ($address)") to decision
