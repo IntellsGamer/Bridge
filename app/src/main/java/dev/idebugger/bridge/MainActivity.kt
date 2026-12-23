@@ -338,11 +338,19 @@ class MainActivity : ComponentActivity() {
                 try {
                     val doc = DocumentFile.fromSingleUri(this@MainActivity, uri)
                         ?: return@mapNotNull null
-                    val name = doc.name ?: return@mapNotNull null
-                    val size = doc.length()
-                    val parent = doc.parentFile?.name?.takeIf {
-                        it.isNotBlank() && it != "0" && it != "primary" && it != name
-                    }
+                    // 2.3.90: provider names are hostile input:
+                    // no separators, dot segments or bidi, clamped.
+                    val rawName = doc.name ?: return@mapNotNull null
+                    val name = sanitizeFolderName(rawName).take(255)
+                        .takeIf { it.isNotBlank() && it != "." && it != ".." }
+                        ?: return@mapNotNull null
+                    val size = doc.length().coerceAtLeast(0)
+                    val parent = doc.parentFile?.name
+                        ?.let { sanitizeFolderName(it) }
+                        ?.takeIf {
+                            it.isNotBlank() && it != "0" && it != "primary" &&
+                                it != name && it != "." && it != ".."
+                        }
                     val relativePath = if (parent != null) "$parent/$name" else name
                     SelectedFile(
                         key = uri.toString(), name = name, relativePath = relativePath,
