@@ -94,7 +94,32 @@ fun truncateMiddle(text: String, maxLength: Int = 42): String {
     val keep = maxLength - 3
     val head = (keep + 1) / 2
     val tail = keep - head
-    return text.take(head) + "..." + text.takeLast(tail)
+    // 2.4.14: grapheme-safe cuts (Persian ZWNJ, emoji pairs).
+    return graphemeTake(text, head) + "..." + graphemeTakeLast(text, tail)
+}
+
+private fun graphemeBounds(text: String): List<Int> {
+    val it = java.text.BreakIterator.getCharacterInstance()
+    it.setText(text)
+    val out = mutableListOf<Int>()
+    var b = it.first()
+    while (b != java.text.BreakIterator.DONE) {
+        out.add(b); b = it.next()
+    }
+    return out
+}
+
+private fun graphemeTake(text: String, chars: Int): String {
+    val bounds = graphemeBounds(text)
+    val cut = bounds.lastOrNull { it <= chars } ?: 0
+    return text.substring(0, cut)
+}
+
+private fun graphemeTakeLast(text: String, chars: Int): String {
+    val bounds = graphemeBounds(text)
+    val start = text.length - chars
+    val cut = bounds.firstOrNull { it >= start } ?: text.length
+    return text.substring(cut)
 }
 
 /**
@@ -108,7 +133,7 @@ fun truncateMiddle(text: String, maxLength: Int = 42): String {
  */
 fun truncatePath(text: String, maxLength: Int = 42): String {
     if (text.length <= maxLength) return text
-    return "..." + text.takeLast(maxLength - 3)
+    return "..." + graphemeTakeLast(text, maxLength - 3)
 }
 
 fun xxhash(bytes: ByteArray): String =

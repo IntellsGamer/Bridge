@@ -168,9 +168,12 @@ object Thumbnails {
      * first means a 2000 px cover never becomes a 2000 px
      * bitmap. */
     private fun decodeArt(art: ByteArray, sizePx: Int): Bitmap? {
+        // 2.4.14: hostile embedded art cap.
+        if (art.size > 8 * 1024 * 1024) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(art, 0, art.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (bounds.outWidth > 20000 || bounds.outHeight > 20000) return null
         var sample = 1
         val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
         while (maxSide / sample > sizePx) sample *= 2
