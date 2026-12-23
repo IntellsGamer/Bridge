@@ -815,7 +815,7 @@ fun SendScreen(
             val peer = listener.acceptAndExchange(hello) { name, address ->
                 val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
                 withContext(Dispatchers.Main) {
-                    val cleanName = name.filter { it.code !in 0x202A..0x202E && it.code !in 0x2066..0x2069 }.trim()
+                    val cleanName = dev.idebugger.bridge.transfer.BluetoothHandshake.stripIdentity(name).trim()
                     // 2.3.66: fail closed on an identity that is
                     // empty after stripping.
                     if (cleanName.isEmpty() || address.isBlank()) {
