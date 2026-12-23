@@ -1322,7 +1322,9 @@ fun SendScreen(
         }
         hotspotManager.stop()
         scope.launch(Dispatchers.IO) {
+            if (gen != transportGeneration.get()) return@launch
             val (descriptor, directError) = setupDirect(srv)
+            if (gen != transportGeneration.get()) { hotspotManager.stop(); p2pManager.stop(); return@launch }
             withContext(Dispatchers.Main) {
                 if (gen != transportGeneration.get()) return@withContext
                 if (descriptor == null) {
@@ -1369,7 +1371,9 @@ fun SendScreen(
             for (bandMHz in listOf(defaultBandMHz, 2437).distinct()) {
                 try {
                     hotspotManager.stop()
+                    if (gen != transportGeneration.get()) break
                     info = p2pManager.startGroup(bandMHz)
+                    if (gen != transportGeneration.get()) { p2pManager.stop(); info = null; break }
                     if (bandMHz == 5180 && info.frequencyMHz in 1 until 5000) {
                         // 5 GHz asked for, group came up on 2.4 GHz.
                         saveNo5GHz(context, true)
@@ -1468,7 +1472,9 @@ fun SendScreen(
                 // polls until the group is gone (or 5s), so the
                 // radio is really free before the hotspot starts.
                 p2pManager.stopAndWait()
+                if (gen != transportGeneration.get()) { switchingToHotspot = false; return@launch }
                 val info = hotspotManager.start()
+                if (gen != transportGeneration.get()) { hotspotManager.stop(); switchingToHotspot = false; return@launch }
                 val descriptor = srv.descriptorFor(info)
                 withContext(Dispatchers.Main) {
                     if (gen != transportGeneration.get()) { switchingToHotspot = false; return@withContext }
@@ -1524,7 +1530,9 @@ fun SendScreen(
         scope.launch(Dispatchers.IO) {
             try {
                 p2pManager.stopAndWait()
+                if (gen != transportGeneration.get()) { switchingBand = false; return@launch }
                 val info = p2pManager.startGroup(freqMHz)
+                if (gen != transportGeneration.get()) { p2pManager.stop(); switchingBand = false; return@launch }
                 val descriptor = srv.descriptorFor(info)
                 withContext(Dispatchers.Main) {
                     if (gen != transportGeneration.get()) { switchingBand = false; return@withContext }
