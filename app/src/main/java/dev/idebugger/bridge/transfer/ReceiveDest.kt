@@ -237,6 +237,8 @@ class FileDest(val base: File) : ReceiveDest {
                 android.system.OsConstants.O_NOFOLLOW, 0
         )
         val parts = relativePath.split("/")
+        require(parts.none { it == ".." }) { "dotdot in path" }
+        try {
         for (component in parts.dropLast(1)) {
             if (component.isEmpty() || component == ".") continue
             try { mkdirat?.invoke(null, dirfd, component, 0b111101101) }
@@ -260,6 +262,10 @@ class FileDest(val base: File) : ReceiveDest {
         ) as java.io.FileDescriptor
         android.system.Os.close(dirfd)
         return fd
+        } catch (e: Exception) {
+            try { android.system.Os.close(dirfd) } catch (_: Exception) { }
+            throw e
+        }
     }
 
     private fun streamFileInner(
@@ -274,8 +280,17 @@ class FileDest(val base: File) : ReceiveDest {
                 java.io.FileOutputStream(openPartDirfd(relativePath, offset))
             } catch (e: android.system.ErrnoException) {
                 throw java.io.IOException(e)
-            } catch (_: Exception) {
-                // Unit-test android.jar stub.
+            } catch (e: java.lang.reflect.InvocationTargetException) {
+                // 2.4.4: real errno from openat (e.g. ELOOP on a
+                // symlink) must fail closed, never fall back to
+                // a path open that follows the link.
+                throw java.io.IOException(e.targetException)
+            } catch (_: NoSuchMethodException) {
+                java.io.FileOutputStream(part, offset > 0)
+            } catch (_: ClassNotFoundException) {
+                java.io.FileOutputStream(part, offset > 0)
+            } catch (_: RuntimeException) {
+                // Unit-test android.jar stub only.
                 java.io.FileOutputStream(part, offset > 0)
             }
             val actual = partStream.use { fos ->
