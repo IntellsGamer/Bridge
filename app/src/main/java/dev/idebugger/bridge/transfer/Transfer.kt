@@ -1041,8 +1041,8 @@ class TransferServer(
 }
 
 object TransferClient {
-    /** 2.3.96: server-minus-local clock offset from probe. */
-    @Volatile var clockOffsetSec: Long = 0
+    /** 2.3.97: clock offset per session, never global. */
+    private val clockOffsets = java.util.concurrent.ConcurrentHashMap<String, Long>()
     class DownloadException(message: String) : Exception(message)
     // 2.3.42: free space hit the headroom floor mid-file. Not a
     // connection problem: no retries, the .part is kept, and the
@@ -1103,7 +1103,7 @@ object TransferClient {
         BridgeCrypto.keyBytes(descriptor.key)?.let { key ->
             connection.setRequestProperty(
                 BridgeCrypto.AUTH_HEADER,
-                BridgeCrypto.authHeader(key, path, clockOffsetSec)
+                BridgeCrypto.authHeader(key, path, clockOffsets[descriptor.session] ?: 0)
             )
         }
         return connection
@@ -1136,7 +1136,7 @@ object TransferClient {
                             BridgeCrypto.subkey(key, "probe"), "probe:$nonce:$serverTs"
                         ) + ":" + serverTs
                     if (ok && serverTs != null) {
-                        clockOffsetSec = serverTs - System.currentTimeMillis() / 1000
+                        clockOffsets[descriptor.session] = serverTs - System.currentTimeMillis() / 1000
                     }
                     ok
                 }
