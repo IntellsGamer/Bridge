@@ -342,14 +342,14 @@ class MainActivity : ComponentActivity() {
                     // no separators, dot segments or bidi, clamped.
                     val rawName = doc.name ?: return@mapNotNull null
                     val name = sanitizeFolderName(rawName).take(255)
-                        .takeIf { it.isNotBlank() && it != "." && it != ".." }
+                        .takeIf { it.isNotBlank() && it != "." && it != ".." && it != "Unknown device" }
                         ?: return@mapNotNull null
                     val size = doc.length().coerceAtLeast(0)
                     val parent = doc.parentFile?.name
                         ?.let { sanitizeFolderName(it) }
                         ?.takeIf {
                             it.isNotBlank() && it != "0" && it != "primary" &&
-                                it != name && it != "." && it != ".."
+                                it != name && it != "." && it != ".." && it != "Unknown device"
                         }
                     val relativePath = if (parent != null) "$parent/$name" else name
                     SelectedFile(
