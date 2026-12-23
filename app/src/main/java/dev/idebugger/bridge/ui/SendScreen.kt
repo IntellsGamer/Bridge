@@ -958,53 +958,47 @@ fun SendScreen(
     // just went black. Now it shows "Scanning… N files" and can be
     // cancelled, and the list is only added when the walk finishes.
     fun collectFromDocumentFile(
-        doc: DocumentFile,
+        root: DocumentFile,
         prefix: String,
         out: MutableList<SelectedFile>,
         onCount: (Int) -> Unit,
-        gen: Int,
-        depth: Int = 0
+        gen: Int
     ) {
-        if (depth > 512 || out.size > 100_000) {
-            // 2.4.7: surface truncation, never silent.
-            scanTruncated = true
-            return
-        }
-        if (scanCancelled.get() || scanGen.get() != gen) return
-        if (doc.isFile) {
-            val name = doc.name ?: "file"
-            out.add(
-                SelectedFile(
-                    key = doc.uri.toString(),
-                    name = name,
-                    relativePath = prefix + name,
-                    size = doc.length(),
-                    lastModified = doc.lastModified(),
-                    uriString = doc.uri.toString()
-                )
-            )
-            onCount(out.size)
-        } else if (doc.isDirectory) {
-            val name = doc.name ?: "folder"
-            for (child in doc.listFiles()) {
-                if (scanCancelled.get() || scanGen.get() != gen) return
-                collectFromDocumentFile(child, prefix + name + "/", out, onCount, gen, depth + 1)
+        val stack = ArrayDeque<Triple<DocumentFile, String, Int>>()
+        stack.add(Triple(root, prefix, 0))
+        while (stack.isNotEmpty()) {
+            if (scanCancelled.get() || scanGen.get() != gen) return
+            if (out.size > 100_000) { scanTruncated = true; return }
+            val (doc, pfx, depth) = stack.removeLast()
+            if (depth > 512) { scanTruncated = true; continue }
+            if (doc.isFile) {
+                val name = doc.name ?: "file"
+                out.add(SelectedFile(key = doc.uri.toString(), name = name, relativePath = pfx + name, size = doc.length(), lastModified = doc.lastModified(), uriString = doc.uri.toString()))
+                onCount(out.size)
+            } else if (doc.isDirectory) {
+                val name = doc.name ?: "folder"
+                for (child in doc.listFiles()) stack.add(Triple(child, pfx + name + "/", depth + 1))
             }
         }
     }
 
 
     fun collectFromFile(root: java.io.File, out: MutableList<SelectedFile>, onCount: (Int) -> Unit, gen: Int) {
+        val rootCanon = try { root.canonicalPath } catch (_: Exception) { return }
+        val visitedDirs = HashSet<String>()
         val stack = ArrayDeque<Pair<java.io.File, String>>()
         stack.add(root to "")
         while (stack.isNotEmpty()) {
             if (scanCancelled.get() || scanGen.get() != gen) return
             if (out.size > 100_000) { scanTruncated = true; return }
             val (f, prefix) = stack.removeLast()
+            val canon = try { f.canonicalPath } catch (_: Exception) { continue }
+            if (canon != rootCanon && !canon.startsWith(rootCanon + "/")) continue
             if (f.isFile) {
                 out.add(SelectedFile(key = f.absolutePath, name = f.name, relativePath = prefix + f.name, size = f.length(), lastModified = f.lastModified(), filePath = f.absolutePath))
                 onCount(out.size)
             } else if (f.isDirectory) {
+                if (!visitedDirs.add(canon)) continue
                 val kids = f.listFiles() ?: continue
                 for (k in kids) stack.add(k to prefix + f.name + "/")
             }
@@ -1016,9 +1010,12 @@ fun SendScreen(
             val docId = android.provider.DocumentsContract.getTreeDocumentId(uri)
             val parts = docId.split(":", limit = 2)
             if (parts.size < 2) return null
+            if (parts[0] != "primary" && !parts[0].matches(Regex("[A-Za-z0-9_-]+"))) return null
             val base = if (parts[0] == "primary") "/storage/emulated/0" else "/storage/${parts[0]}"
             val f = java.io.File(base, parts[1])
-            if (f.exists()) f else null
+            val baseCanon = java.io.File(base).canonicalPath
+            val canon = f.canonicalPath
+            if (f.exists() && (canon == baseCanon || canon.startsWith(baseCanon + "/"))) f else null
         } catch (_: Exception) { null }
     }
 
