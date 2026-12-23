@@ -641,7 +641,7 @@ class WifiDirectManager(context: Context) {
                 // settling, and createGroup then fails with ERROR even
                 // though a retry a second later works.
                 if (attempt == 0) {
-                    try { mgr.removeGroup(ch, null) } catch (_: Exception) { }
+                    removeOwnGroup(mgr, ch)
                     delay(1000)
                     continue
                 }
@@ -806,6 +806,7 @@ class P2pClient(context: Context) {
         appContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
     private var channel: WifiP2pManager.Channel? = null
     private var receiver: BroadcastReceiver? = null
+    @Volatile private var joinedSsid: String? = null
 
     /**
      * One single-shot connect() with the given config, then wait on
@@ -980,6 +981,7 @@ class P2pClient(context: Context) {
             this.deviceAddress = deviceAddress
             wps.setup = WpsInfo.PBC
         }
+        joinedSsid = ssid
         return connectOnce(config, timeoutMs)
     }
 
@@ -1009,6 +1011,7 @@ class P2pClient(context: Context) {
                 }
             }
             .build()
+        joinedSsid = ssid
         return connectOnce(config, timeoutMs)
     }
 
@@ -1047,7 +1050,15 @@ class P2pClient(context: Context) {
         try {
             val mgr = manager
             val ch = channel
-            if (mgr != null && ch != null) mgr.removeGroup(ch, null)
+            val joined = joinedSsid
+            if (mgr != null && ch != null && joined != null) {
+                mgr.requestGroupInfo(ch) { info ->
+                    if (info?.networkName == joined) {
+                        try { mgr.removeGroup(ch, null) } catch (_: Exception) { }
+                    }
+                }
+            }
+            joinedSsid = null
         } catch (_: Exception) { }
         channel = null
     }
