@@ -499,7 +499,7 @@ class LocalHotspotManager(context: Context) {
             @Suppress("DEPRECATION")
             reservation?.wifiConfiguration?.SSID?.trim('"')
         } catch (_: Exception) { null }
-        if (expected == null || current == null || current == expected) stop()
+        if (expected != null && current != null && current == expected) stop() // fail closed
     }
 }
 
