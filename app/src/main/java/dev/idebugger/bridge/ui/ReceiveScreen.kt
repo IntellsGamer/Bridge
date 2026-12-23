@@ -252,8 +252,8 @@ fun ReceiveFileCard(
     modifier: Modifier = Modifier
 ) {
     val a = activeDownloads[index] ?: fallback ?: return
-    Card(modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Card(modifier) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 "File ${a.index + 1} of $fileCount",
                 style = MaterialTheme.typography.bodySmall,
