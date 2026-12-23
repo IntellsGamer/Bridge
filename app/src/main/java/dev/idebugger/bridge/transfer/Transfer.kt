@@ -1136,7 +1136,9 @@ object TransferClient {
                             BridgeCrypto.subkey(key, "probe"), "probe:$nonce:$serverTs"
                         ) + ":" + serverTs
                     if (ok && serverTs != null) {
-                        clockOffsets[descriptor.session] = serverTs - System.currentTimeMillis() / 1000
+                        if (clockOffsets.size >= 32) clockOffsets.clear()
+                        clockOffsets[descriptor.session] =
+                            serverTs - System.currentTimeMillis() / 1000
                     }
                     ok
                 }
