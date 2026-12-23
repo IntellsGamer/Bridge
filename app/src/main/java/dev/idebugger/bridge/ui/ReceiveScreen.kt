@@ -1288,7 +1288,7 @@ fun ReceiveScreen(
                                     // file's card is notified.
                                     if (index + 1 == currentFileIndex) {
                                         currentFileDownloaded = downloaded
-                                        currentFileTotal = total
+                                        currentFileTotal = entry.size
                                     }
                                     // 2.3.38: under the lock — three
                                     // downloads put progress from
@@ -1310,7 +1310,7 @@ fun ReceiveScreen(
                                     val lastPost = lastCardPostMs[index] ?: 0L
                                     if (downloaded >= total || postNow - lastPost >= 50) {
                                         lastCardPostMs[index] = postNow
-                                        val card = ActiveDownload(index, entry.path, downloaded, total)
+                                        val card = ActiveDownload(index, entry.path, downloaded, entry.size) // encrypted stream has no Content-Length, total=offset
                                         state.postMain {
                                             synchronized(state.activeDownloadsLock) {
                                                 activeDownloads[index] = card
