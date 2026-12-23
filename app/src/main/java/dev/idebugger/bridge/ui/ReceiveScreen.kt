@@ -2044,7 +2044,7 @@ fun ReceiveScreen(
                             else -> "Same Wi-Fi"
                         }
                         Text(
-                            (it.senderName?.filter { c -> c.code !in 0x202A..0x202E && c.code !in 0x2066..0x2069 }?.takeIf { n -> n.isNotBlank() }?.let { name -> "From $name" } ?: "${it.fileCount} files") + " • $transport",
+                            (it.senderName?.let { n -> dev.idebugger.bridge.transfer.BluetoothHandshake.stripIdentity(n) }?.takeIf { n -> n.isNotBlank() }?.let { name -> "From $name" } ?: "${it.fileCount} files") + " • $transport",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
