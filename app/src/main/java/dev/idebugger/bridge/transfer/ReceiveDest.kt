@@ -207,6 +207,16 @@ class FileDest(val base: File) : ReceiveDest {
             // or past full size with a wrong hash is discarded.
             if (expectedSize <= 0 || part.length() >= expectedSize) part.delete()
         }
+        // 2.4.19: resume identity sidecar binds part to
+        // manifest hash+size; mismatch restarts, never appends
+        // a different file's bytes.
+        val meta = File(part.parentFile, part.name + ".meta")
+        val identity = "$expectedXxhash:$expectedSize"
+        if (part.exists() && part.length() > 0) {
+            val saved = try { meta.readText().trim() } catch (_: Exception) { "" }
+            if (saved != identity) part.delete()
+        }
+        try { meta.writeText(identity) } catch (_: Exception) { }
         val offset = if (part.exists()) part.length() else 0L
         try {
             return streamFileInner(part, out, relativePath, expectedXxhash, expectedSize, offset, write)
