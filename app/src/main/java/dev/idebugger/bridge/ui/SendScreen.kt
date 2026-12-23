@@ -993,6 +993,35 @@ fun SendScreen(
         }
     }
 
+
+    fun collectFromFile(root: java.io.File, out: MutableList<SelectedFile>, onCount: (Int) -> Unit, gen: Int) {
+        val stack = ArrayDeque<Pair<java.io.File, String>>()
+        stack.add(root to "")
+        while (stack.isNotEmpty()) {
+            if (scanCancelled.get() || scanGen.get() != gen) return
+            if (out.size > 100_000) { scanTruncated = true; return }
+            val (f, prefix) = stack.removeLast()
+            if (f.isFile) {
+                out.add(SelectedFile(key = f.absolutePath, name = f.name, relativePath = prefix + f.name, size = f.length(), lastModified = f.lastModified(), filePath = f.absolutePath))
+                onCount(out.size)
+            } else if (f.isDirectory) {
+                val kids = f.listFiles() ?: continue
+                for (k in kids) stack.add(k to prefix + f.name + "/")
+            }
+        }
+    }
+
+    fun treeUriToFile(uri: Uri): java.io.File? {
+        return try {
+            val docId = android.provider.DocumentsContract.getTreeDocumentId(uri)
+            val parts = docId.split(":", limit = 2)
+            if (parts.size < 2) return null
+            val base = if (parts[0] == "primary") "/storage/emulated/0" else "/storage/${parts[0]}"
+            val f = java.io.File(base, parts[1])
+            if (f.exists()) f else null
+        } catch (_: Exception) { null }
+    }
+
     val pickFiles = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -1040,12 +1069,19 @@ fun SendScreen(
             scannedCount = 0
             scanTruncated = false
             scanJob = scope.launch(Dispatchers.IO) {
-                val root = DocumentFile.fromTreeUri(context, uri)
                 val incoming = mutableListOf<SelectedFile>()
-                if (root != null) {
-                    collectFromDocumentFile(root, "", incoming, { n ->
+                val fastRoot = if (hasFullAccess()) treeUriToFile(uri) else null
+                if (fastRoot != null) {
+                    collectFromFile(fastRoot, incoming, { n ->
                         if (scanGen.get() == gen) scannedCount = n
                     }, gen)
+                } else {
+                    val root = DocumentFile.fromTreeUri(context, uri)
+                    if (root != null) {
+                        collectFromDocumentFile(root, "", incoming, { n ->
+                            if (scanGen.get() == gen) scannedCount = n
+                        }, gen)
+                    }
                 }
                 withContext(Dispatchers.Main) {
                     if (scanGen.get() == gen) {
