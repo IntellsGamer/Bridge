@@ -65,7 +65,11 @@ data class BluetoothHello(
     companion object {
         fun fromJson(raw: String): BluetoothHello? = try {
             val h = Json { ignoreUnknownKeys = true }.decodeFromString<BluetoothHello>(raw)
-            if (h.v != 1) null else h
+            if (h.v != 1) null else h.copy(
+                senderName = h.senderName
+                    ?.let { BluetoothHandshake.stripIdentity(it) }
+                    ?.takeIf { it.isNotBlank() }
+            )
         } catch (_: Exception) {
             null
         }
