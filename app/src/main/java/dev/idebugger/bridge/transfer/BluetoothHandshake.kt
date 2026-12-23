@@ -222,16 +222,21 @@ object BluetoothHandshake {
                                 ?.let { BluetoothHello.fromJson(it) }
                                 ?: return@withTimeoutOrNull null
                             val remote = socket.remoteDevice
-                            val name = try {
-                                remote?.name
-                            } catch (_: SecurityException) {
-                                null
-                            } ?: peer.senderName?.let { stripIdentity(it) } ?: ""
+                            val name = stripIdentity(
+                                (try {
+                                    remote?.name
+                                } catch (_: SecurityException) {
+                                    null
+                                } ?: peer.senderName ?: "")
+                            )
                             val address = try {
                                 remote?.address
                             } catch (_: SecurityException) {
                                 null
                             } ?: ""
+                            if (name.isBlank() || address.isBlank()) {
+                                return@withTimeoutOrNull null
+                            }
                             if (!confirm(name, address)) return@withTimeoutOrNull null
                             writeHello(out, myHello)
                             peer
