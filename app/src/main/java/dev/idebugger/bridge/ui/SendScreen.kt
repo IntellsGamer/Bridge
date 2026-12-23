@@ -877,7 +877,7 @@ fun SendScreen(
             addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
         }
         context.registerReceiver(receiver, filter)
-        onDispose { context.unregisterReceiver(receiver) }
+        onDispose { context.unregisterReceiver(receiver); state.collectorJob?.cancel(); state.collectorJob = null }
     }
 
     LaunchedEffect(Unit) {

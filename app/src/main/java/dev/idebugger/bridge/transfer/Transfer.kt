@@ -308,9 +308,16 @@ fun sanitizeFileName(name: String): String {
     val dot = cleaned.lastIndexOf('.')
     val ext = if (dot > 0 && cleaned.length - dot <= 16) cleaned.substring(dot) else ""
     val budget = 255 - ext.toByteArray(Charsets.UTF_8).size
-    var base = cleaned.removeSuffix(ext)
-    while (base.toByteArray(Charsets.UTF_8).size > budget) base = base.dropLast(1)
-    return base.trim() + ext
+    val base = cleaned.removeSuffix(ext)
+    // 2.4.25: grapheme-safe: never split surrogate/ZWNJ/combining.
+    val it = java.text.BreakIterator.getCharacterInstance()
+    it.setText(base)
+    var end = 0; var next = it.next()
+    while (next != java.text.BreakIterator.DONE) {
+        if (base.substring(0, next).toByteArray(Charsets.UTF_8).size > budget) break
+        end = next; next = it.next()
+    }
+    return base.substring(0, end).trim().trimEnd('\u200C', '\u200D') + ext
 }
 
 /**
