@@ -216,10 +216,16 @@ class FileDest(val base: File) : ReceiveDest {
             val saved = try { meta.readText().trim() } catch (_: Exception) { "" }
             if (saved != identity) part.delete()
         }
-        try { meta.writeText(identity) } catch (_: Exception) { }
+        try {
+            val tmpMeta = File(part.parentFile, part.name + ".meta.tmp")
+            tmpMeta.outputStream().use { it.write(identity.toByteArray()); it.fd.sync() }
+            tmpMeta.renameTo(meta)
+        } catch (_: Exception) { }
         val offset = if (part.exists()) part.length() else 0L
         try {
-            return streamFileInner(part, out, relativePath, expectedXxhash, expectedSize, offset, write)
+            val ok = streamFileInner(part, out, relativePath, expectedXxhash, expectedSize, offset, write)
+            if (ok) try { meta.delete() } catch (_: Exception) { }
+            return ok
         } finally {
             synchronized(reservedNames) { reservedNames.remove(out.absolutePath) }
         }
@@ -575,7 +581,30 @@ class TreeDest(
                 existingPart.delete()
             }
         }
-        val resumePart = parent.findFile(partName)
+        // 2.4.20: Tree identity sidecar same as FileDest.
+        val metaName = "$partName.meta"
+        val identity = "$expectedXxhash:$expectedSize"
+        var resumePart = parent.findFile(partName)
+        if (resumePart != null && resumePart.length() > 0) {
+            val saved = try {
+                parent.findFile(metaName)?.let { doc ->
+                    context.contentResolver.openInputStream(doc.uri)
+                        ?.bufferedReader()?.readText()?.trim()
+                } ?: ""
+            } catch (_: Exception) { "" }
+            if (saved != identity) {
+                resumePart.delete()
+                resumePart = null
+            }
+        }
+        try {
+            parent.findFile(metaName)?.delete()
+            parent.createFile("text/plain", metaName)?.let { doc ->
+                context.contentResolver.openOutputStream(doc.uri)?.use {
+                    it.write(identity.toByteArray())
+                }
+            }
+        } catch (_: Exception) { }
         val offset = resumePart?.length() ?: 0L
         val mime = MimeTypeMap.getSingleton()
             .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
