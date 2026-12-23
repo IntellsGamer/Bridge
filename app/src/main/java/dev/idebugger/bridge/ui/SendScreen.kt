@@ -2705,8 +2705,8 @@ fun SendScreen(
                     directWarning?.let {
                         Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
                     }
-                    val bitmap = remember(payload) { QrCode.render(payload!!, 512) }
-                    Image(bitmap.asImageBitmap(), contentDescription = "Transfer QR code", modifier = Modifier.size(280.dp))
+                    val bitmap = remember(payload) { payload?.let { QrCode.render(it, 512) } }
+                    bitmap?.let { Image(it.asImageBitmap(), contentDescription = "Transfer QR code", modifier = Modifier.size(280.dp)) }
                     // 1.0.20: the PC app can also take the code as
                     // text, for when the camera cannot see the QR.
                     if (isWindowsShare) {
@@ -2716,7 +2716,7 @@ fun SendScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedButton(onClick = {
-                            clipboardManager.setText(AnnotatedString(payload!!))
+                            payload?.let { clipboardManager.setText(AnnotatedString(it)) }
                         }) { Text("Copy code") }
                     }
                     // 2.2.13: light declutter — the two fallback

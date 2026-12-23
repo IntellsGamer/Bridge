@@ -218,7 +218,7 @@ class TransferService : Service() {
                 if (sending) android.R.drawable.stat_sys_upload
                 else android.R.drawable.stat_sys_download
             )
-            .setContentTitle(if (sending) "Sending files" else "Receiving files")
+            .setContentTitle(if (currentName.contains("Paused")) "Transfer paused" else if (sending) "Sending files" else "Receiving files")
             .setContentText(shortName)
             .setContentInfo("$pct%")
             .setSubText(

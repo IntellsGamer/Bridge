@@ -195,6 +195,11 @@ object TransferStats {
         }
 
     fun load(context: Context): Stats {
+        val sentBytes = sentBytes.coerceAtLeast(0)
+        val receivedBytes = receivedBytes.coerceAtLeast(0)
+        val sentFiles = sentFiles.coerceAtLeast(0)
+        val receivedFiles = receivedFiles.coerceAtLeast(0)
+        val durationMs = durationMs.coerceAtLeast(0)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         var firstUse = prefs.getLong(KEY_FIRST_USE_MS, 0L)
@@ -284,6 +289,7 @@ object TransferStats {
             .apply()
     }
 
+    @Synchronized
     private fun record(
         context: Context,
         sentBytes: Long = 0L,
@@ -295,6 +301,11 @@ object TransferStats {
         sent: Boolean,
         path: String = "",
     ) {
+        val sentBytes = sentBytes.coerceAtLeast(0)
+        val receivedBytes = receivedBytes.coerceAtLeast(0)
+        val sentFiles = sentFiles.coerceAtLeast(0)
+        val receivedFiles = receivedFiles.coerceAtLeast(0)
+        val durationMs = durationMs.coerceAtLeast(0)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         val current = load(context)

@@ -2679,10 +2679,12 @@ fun QrScannerView(
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val lastDelivered = remember { object { @Volatile var value: String? = null } }
 
+    val scanExecutor = remember { java.util.concurrent.Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) {
         onDispose {
             cameraProvider?.unbindAll()
             mlKitScanner.close()
+            scanExecutor.shutdown()
         }
     }
 
@@ -2697,7 +2699,7 @@ fun QrScannerView(
                 // when the scroll stops.
                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             }
-            val executor = Executors.newSingleThreadExecutor()
+            val executor = scanExecutor
             val providerFuture = ProcessCameraProvider.getInstance(ctx)
             providerFuture.addListener({
                 val provider = providerFuture.get()
