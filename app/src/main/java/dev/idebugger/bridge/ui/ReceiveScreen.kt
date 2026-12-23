@@ -1308,7 +1308,7 @@ fun ReceiveScreen(
                                     // 100% always goes through.
                                     val postNow = System.currentTimeMillis()
                                     val lastPost = lastCardPostMs[index] ?: 0L
-                                    if (downloaded >= total || postNow - lastPost >= 50) {
+                                    if (downloaded >= entry.size || postNow - lastPost >= 50) {
                                         lastCardPostMs[index] = postNow
                                         val card = ActiveDownload(index, entry.path, downloaded, entry.size) // encrypted stream has no Content-Length, total=offset
                                         state.postMain {
@@ -1322,14 +1322,14 @@ fun ReceiveScreen(
                                     // and the speed line, at most
                                     // once a second.
                                     val now = System.currentTimeMillis()
-                                    if (now - lastServicePushMs >= 1000 || downloaded >= total) {
+                                    if (now - lastServicePushMs >= 1000 || downloaded >= entry.size) {
                                         lastServicePushMs = now
                                         TransferService.update(context, overall, totalBytes, entry.path)
                                         speedMeter.add(now, overall)
                                         speedText = formatSpeedLine(overall, totalBytes, speedMeter.bytesPerSecond(now))
                                     }
                                     val pct = if (totalBytes > 0) (overall * 100 / totalBytes).coerceIn(0, 100) else 0
-                                    val filePct = if (total > 0) (downloaded * 100 / total).coerceIn(0, 100) else 0
+                                    val filePct = if (entry.size > 0) (downloaded * 100 / entry.size).coerceIn(0, 100) else 0
                                     status = "File ${index + 1} of ${manifest.files.size}: ${entry.path}, $filePct% • " +
                                         "${formatSize(overall)} of ${formatSize(totalBytes)} ($pct%)"
                                 }

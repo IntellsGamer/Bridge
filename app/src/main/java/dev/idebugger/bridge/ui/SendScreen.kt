@@ -365,7 +365,7 @@ fun SendFileCard(
     modifier: Modifier = Modifier
 ) {
     val sent = sentByIndex[index] ?: 0L
-    Card(modifier) {
+    Card(modifier.fillMaxWidth()) {
         Column(
             Modifier.padding(
                 horizontal = 16.dp,
