@@ -129,7 +129,7 @@ object BluetoothHandshake {
         // 2.3.81: a name carrying bidi controls is dropped whole,
         // not cleaned into a plausible-looking identity.
         if (name.any { it.code in 0x202A..0x202E || it.code in 0x2066..0x2069 }) ""
-        else name.filter { it.code !in setOf(0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD) }
+        else name.filter { it.code !in setOf(0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF, 0x00AD, 0x180E) }
 
     /** How long a Bluetooth socket waits for the other side to
      * answer, so a stuck peer cannot hang the handshake forever. */

@@ -281,6 +281,7 @@ fun sanitizeFolderName(name: String): String {
             // 2.3.45: strip bidi override/isolate controls
             // (filename spoofing) alongside separators.
             if (c.code < 0x20 || c.code in 0x202A..0x202E || c.code in 0x2066..0x2069 ||
+                c.code in setOf(0x200B, 0x200E, 0x200F, 0x2060, 0xFEFF, 0x00AD, 0x180E) ||
                 c in "/\\:*?\"<>|"
             ) '_' else c
         }
