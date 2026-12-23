@@ -96,7 +96,7 @@ data class StorageInfo(
 /** Plain File I/O, for folders on the phone's own storage. */
 class FileDest(val base: File) : ReceiveDest {
     companion object {
-        private val reservedNames = mutableSetOf<String>()
+        private val reservedNames = linkedSetOf<String>()
     }
     override val displayPath: String get() = base.absolutePath
 
@@ -143,7 +143,9 @@ class FileDest(val base: File) : ReceiveDest {
         // 2.4.0: reserve the name so parallel downloads cannot
         // both claim it before either file lands.
         synchronized(reservedNames) {
-            if (reservedNames.size > 1024) reservedNames.clear()
+            while (reservedNames.size > 1024) {
+                reservedNames.remove(reservedNames.first())
+            }
             var candidate = uniqueDestination(base, relativePath)
             var n = 1
             while (candidate.absolutePath in reservedNames) {
@@ -210,6 +212,45 @@ class FileDest(val base: File) : ReceiveDest {
         }
     }
 
+    /** 2.4.3: component walk with dirfds. Each parent is
+     * opened O_NOFOLLOW relative to its parent dirfd, so a
+     * swapped symlink mid-walk cannot redirect the write. */
+    private fun openPartDirfd(relativePath: String, offset: Long): java.io.FileDescriptor {
+        base.mkdirs()
+        var dirfd = android.system.Os.open(
+            base.absolutePath,
+            android.system.OsConstants.O_RDONLY or
+                android.system.OsConstants.O_DIRECTORY or
+                android.system.OsConstants.O_NOFOLLOW, 0
+        )
+        val parts = relativePath.split("/")
+        for (component in parts.dropLast(1)) {
+            if (component.isEmpty() || component == ".") continue
+            try {
+                android.system.Os.mkdirat(dirfd, component, 0b111101101)
+            } catch (_: android.system.ErrnoException) { }
+            val next = android.system.Os.openat(
+                dirfd, component,
+                android.system.OsConstants.O_RDONLY or
+                    android.system.OsConstants.O_DIRECTORY or
+                    android.system.OsConstants.O_NOFOLLOW, 0
+            )
+            android.system.Os.close(dirfd)
+            dirfd = next
+        }
+        val fd = android.system.Os.openat(
+            dirfd, parts.last() + ".part",
+            android.system.OsConstants.O_WRONLY or
+                android.system.OsConstants.O_CREAT or
+                android.system.OsConstants.O_NOFOLLOW or
+                if (offset > 0) android.system.OsConstants.O_APPEND
+                else android.system.OsConstants.O_TRUNC,
+            0b110100100
+        )
+        android.system.Os.close(dirfd)
+        return fd
+    }
+
     private fun streamFileInner(
         part: File, out: File, relativePath: String,
         expectedXxhash: String, expectedSize: Long, offset: Long,
@@ -219,17 +260,7 @@ class FileDest(val base: File) : ReceiveDest {
             // 2.4.0: O_NOFOLLOW closes the delete-then-plant
             // symlink race on the predictable .part path.
             val partStream: java.io.FileOutputStream = try {
-                java.io.FileOutputStream(
-                    android.system.Os.open(
-                        part.absolutePath,
-                        android.system.OsConstants.O_WRONLY or
-                            android.system.OsConstants.O_CREAT or
-                            android.system.OsConstants.O_NOFOLLOW or
-                            if (offset > 0) android.system.OsConstants.O_APPEND
-                            else android.system.OsConstants.O_TRUNC,
-                        0b110100100
-                    )
-                )
+                java.io.FileOutputStream(openPartDirfd(relativePath, offset))
             } catch (e: android.system.ErrnoException) {
                 throw java.io.IOException(e)
             } catch (_: RuntimeException) {

@@ -207,7 +207,7 @@ object BluetoothHandshake {
                   // 2.4.1: accept loop. One junk connection must not
                   // kill the listener for the real receiver.
                   var failedAttempts = 0
-                  while (failedAttempts < 5) {
+                  while (failedAttempts < 20) {
                     val socket = try {
                         srv.accept()
                     } catch (_: Exception) {
