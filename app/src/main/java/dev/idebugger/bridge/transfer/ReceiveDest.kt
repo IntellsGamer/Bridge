@@ -104,7 +104,7 @@ class FileDest(val base: File) : ReceiveDest {
     }
 
     override fun senderDir(senderName: String?): ReceiveDest {
-        val clean = senderName?.takeIf { it.isNotBlank() }?.let { sanitizeFolderName(it) }
+        val clean = senderName?.let { BluetoothHandshake.stripIdentity(it) }?.takeIf { it.isNotBlank() }?.let { sanitizeFolderName(it) }
         if (clean == null) {
             base.mkdirs()
             return this
@@ -305,7 +305,7 @@ class TreeDest(
 ) : ReceiveDest {
 
     override fun senderDir(senderName: String?): ReceiveDest {
-        val clean = senderName?.takeIf { it.isNotBlank() }?.let { sanitizeFolderName(it) }
+        val clean = senderName?.let { BluetoothHandshake.stripIdentity(it) }?.takeIf { it.isNotBlank() }?.let { sanitizeFolderName(it) }
         if (clean == null) return this
         val dir = findOrCreateDir(root, clean) ?: return this
         return TreeDest(context, treeUri, dir, "$displayPath/$clean")
