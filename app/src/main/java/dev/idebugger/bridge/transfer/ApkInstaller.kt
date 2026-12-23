@@ -135,6 +135,7 @@ object ApkInstaller {
                 val session = installer.openSession(sessionId)
                 var committed = false
                 var resultReceiver: BroadcastReceiver? = null
+                val timeoutRef = arrayOfNulls<Runnable>(1)
                 try {
                     if (file.name.endsWith(".apks", ignoreCase = true)) {
                         ZipFile(file).use { zip ->
@@ -260,6 +261,7 @@ object ApkInstaller {
                         }
 
                         private fun finish(ok: Boolean, msg: String?) {
+                            timeoutRef[0]?.let { mainHandler.removeCallbacks(it) }
                             try {
                                 context.unregisterReceiver(this)
                             } catch (_: Exception) {
@@ -279,12 +281,14 @@ object ApkInstaller {
                     )
                     // 2.3.75: if the system never reports (OEM
                     // quirks), unregister instead of leaking.
-                    mainHandler.postDelayed({
+                    val timeoutRunnable = Runnable {
                         try {
                             context.unregisterReceiver(receiver)
                             postResult(false, "Install timed out waiting for the system")
                         } catch (_: Exception) { }
-                    }, 10 * 60 * 1000L)
+                    }
+                    timeoutRef[0] = timeoutRunnable
+                    mainHandler.postDelayed(timeoutRunnable, 10 * 60 * 1000L)
                     session.commit(pending.intentSender)
                     committed = true
                 } catch (e: Exception) {
