@@ -1040,6 +1040,7 @@ fun SendScreen(
             scanCancelled.set(false)
             scanning = true
             scannedCount = 0
+            scanTruncated = false
             scanJob = scope.launch(Dispatchers.IO) {
                 val root = DocumentFile.fromTreeUri(context, uri)
                 val incoming = mutableListOf<SelectedFile>()
@@ -2215,8 +2216,22 @@ fun SendScreen(
             item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(24.dp))
-                Text(if (scanTruncated) "Scanning… $scannedCount files (folder too large, some skipped)" else "Scanning… $scannedCount files found")
+                Text("Scanning… $scannedCount files found")
                 TextButton(onClick = { scanCancelled.set(true) }) { Text("Cancel") }
+            }
+            }
+        }
+        // 2.4.8: persistent truncation banner until dismissed.
+        if (!scanning && scanTruncated) {
+            item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Folder too large: some files were skipped and will not be sent.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { scanTruncated = false }) { Text("Dismiss") }
             }
             }
         }
