@@ -120,6 +120,11 @@ fun manifestCandidates(
     (extraHosts + joinerCandidates + qrHost).distinct().filter { it.isNotBlank() }
 
 object BluetoothHandshake {
+    /** Identity display only: bidi controls + ZWNJ/ZWJ. Filenames keep theirs. */
+    fun stripIdentity(name: String): String =
+        name.filter { it.code !in 0x202A..0x202E && it.code !in 0x2066..0x2069 &&
+            it.code != 0x200C && it.code != 0x200D }
+
     /** How long a Bluetooth socket waits for the other side to
      * answer, so a stuck peer cannot hang the handshake forever. */
     const val SOCKET_TIMEOUT_MS = 30_000L
@@ -219,7 +224,7 @@ object BluetoothHandshake {
                                 remote?.name
                             } catch (_: SecurityException) {
                                 null
-                            } ?: peer.senderName ?: ""
+                            } ?: peer.senderName?.let { stripIdentity(it) } ?: ""
                             val address = try {
                                 remote?.address
                             } catch (_: SecurityException) {
