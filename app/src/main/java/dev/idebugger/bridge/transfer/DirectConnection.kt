@@ -502,7 +502,15 @@ class WifiDirectManager(context: Context) {
     private var channel: WifiP2pManager.Channel? = null
     // 2.4.9: only ever remove a group we created, never
     // another app's P2P group.
-    @Volatile private var ownGroupName: String? = null
+    // 2.4.10: persisted so process death does not orphan
+    // our group or make us remove someone else's.
+    private var ownGroupName: String?
+        get() = appContext.getSharedPreferences("bridge_p2p", Context.MODE_PRIVATE)
+            .getString("own_group", null)
+        set(v) {
+            appContext.getSharedPreferences("bridge_p2p", Context.MODE_PRIVATE)
+                .edit().apply { if (v == null) remove("own_group") else putString("own_group", v) }.apply()
+        }
 
     /** 2.2.13: is Wi-Fi Direct available on this phone at all?
      * Auto uses it to rate the phone: no P2P, no Direct to pick. */
