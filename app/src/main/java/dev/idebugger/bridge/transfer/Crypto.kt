@@ -91,17 +91,14 @@ object BridgeCrypto {
             // request replay after a nonce flood.
             val entry = "$nonce:$ts"
             if (seenNonces.any { it.substringBefore(':') == nonce }) return false
-            seenNonces.add(entry)
             seenNonces.removeAll {
                 val t = it.substringAfterLast(':').toLongOrNull() ?: 0
                 now - t > 120
             }
-            while (seenNonces.size > 4096) {
-                val oldest = seenNonces.minByOrNull {
-                    it.substringAfterLast(':').toLongOrNull() ?: 0
-                } ?: break
-                seenNonces.remove(oldest)
-            }
+            // Full of live nonces: reject new rather than evict a
+            // captured one back into replayability.
+            if (seenNonces.size >= 4096) return false
+            seenNonces.add(entry)
         }
         return true
     }
