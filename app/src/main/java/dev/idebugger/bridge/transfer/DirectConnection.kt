@@ -509,7 +509,7 @@ class WifiDirectManager(context: Context) {
             .getString("own_group", null)
         set(v) {
             appContext.getSharedPreferences("bridge_p2p", Context.MODE_PRIVATE)
-                .edit().apply { if (v == null) remove("own_group") else putString("own_group", v) }.apply()
+                .edit().apply { if (v == null) remove("own_group") else putString("own_group", v) }.commit()
         }
 
     /** 2.2.13: is Wi-Fi Direct available on this phone at all?
@@ -715,11 +715,18 @@ class WifiDirectManager(context: Context) {
     fun stop() {
         val mgr = manager
         val ch = channel
-        if (mgr != null && ch != null && ownGroupName != null) {
-            ownGroupName = null
+        val own = ownGroupName
+        if (mgr != null && ch != null && own != null) {
+            // 2.4.11: only remove if current group IS ours.
             try {
-                mgr.removeGroup(ch, null)
+                mgr.requestGroupInfo(ch) { info ->
+                    if (info?.networkName == own) {
+                        try { mgr.removeGroup(ch, null) } catch (_: Exception) { }
+                    }
+                    ownGroupName = null
+                }
             } catch (_: Exception) {
+                ownGroupName = null
             }
         }
         channel = null
