@@ -253,12 +253,12 @@ object TransferStats {
      * location for its thumbnail, empty for a multi-file
      * transfer. */
     fun recordSent(context: Context, bytes: Long, files: Int, durationMs: Long, name: String, path: String = "") {
-        record(context, sentBytes = bytes, sentFiles = files, durationMs = durationMs, name = name, sent = true, path = path)
+        record(context, sentBytes = bytes.coerceAtLeast(0), sentFiles = files.coerceAtLeast(0), durationMs = durationMs.coerceAtLeast(0), name = name, sent = true, path = path)
     }
 
     /** Record a completed receive. Same shape as [recordSent]. */
     fun recordReceived(context: Context, bytes: Long, files: Int, durationMs: Long, name: String, path: String = "") {
-        record(context, receivedBytes = bytes, receivedFiles = files, durationMs = durationMs, name = name, sent = false, path = path)
+        record(context, receivedBytes = bytes.coerceAtLeast(0), receivedFiles = files.coerceAtLeast(0), durationMs = durationMs.coerceAtLeast(0), name = name, sent = false, path = path)
     }
 
     /** Clear every stat: totals, week, weekly buckets and the
@@ -295,17 +295,7 @@ object TransferStats {
         name: String,
         sent: Boolean,
         path: String = "",
-    ) {        val sentBytes = sentBytes.coerceAtLeast(0)
-        val receivedBytes = receivedBytes.coerceAtLeast(0)
-        val sentFiles = sentFiles.coerceAtLeast(0)
-        val receivedFiles = receivedFiles.coerceAtLeast(0)
-        val durationMs = durationMs.coerceAtLeast(0)
-
-        val sentBytes = sentBytes.coerceAtLeast(0)
-        val receivedBytes = receivedBytes.coerceAtLeast(0)
-        val sentFiles = sentFiles.coerceAtLeast(0)
-        val receivedFiles = receivedFiles.coerceAtLeast(0)
-        val durationMs = durationMs.coerceAtLeast(0)
+    ) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         val current = load(context)
