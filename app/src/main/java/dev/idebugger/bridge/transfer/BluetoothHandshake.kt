@@ -122,8 +122,10 @@ fun manifestCandidates(
 object BluetoothHandshake {
     /** Identity display only: bidi controls + ZWNJ/ZWJ. Filenames keep theirs. */
     fun stripIdentity(name: String): String =
-        name.filter { it.code !in 0x202A..0x202E && it.code !in 0x2066..0x2069 &&
-            it.code != 0x200C && it.code != 0x200D }
+        // 2.3.81: a name carrying bidi controls is dropped whole,
+        // not cleaned into a plausible-looking identity.
+        if (name.any { it.code in 0x202A..0x202E || it.code in 0x2066..0x2069 }) ""
+        else name.filter { it.code != 0x200C && it.code != 0x200D }
 
     /** How long a Bluetooth socket waits for the other side to
      * answer, so a stuck peer cannot hang the handshake forever. */
