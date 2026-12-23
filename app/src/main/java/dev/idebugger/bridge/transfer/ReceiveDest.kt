@@ -285,6 +285,10 @@ class FileDest(val base: File) : ReceiveDest {
                 // symlink) must fail closed, never fall back to
                 // a path open that follows the link.
                 throw java.io.IOException(e.targetException)
+            } catch (e: IllegalArgumentException) {
+                // 2.4.5: dotdot require() must fail closed, not
+                // fall into the Runtime stub plain-open.
+                throw java.io.IOException(e)
             } catch (_: NoSuchMethodException) {
                 java.io.FileOutputStream(part, offset > 0)
             } catch (_: ClassNotFoundException) {
