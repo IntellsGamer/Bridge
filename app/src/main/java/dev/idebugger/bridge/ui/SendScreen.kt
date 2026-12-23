@@ -1374,6 +1374,7 @@ fun SendScreen(
                         // 5 GHz asked for, group came up on 2.4 GHz.
                         saveNo5GHz(context, true)
                         withContext(Dispatchers.Main) {
+                            if (gen != transportGeneration.get()) { switchingToP2p = false; return@withContext }
                             supports5GHz = false
                             defaultBandMHz = 2437
                         }
@@ -1387,6 +1388,7 @@ fun SendScreen(
                         // then try 2.4 GHz.
                         saveNo5GHz(context, true)
                         withContext(Dispatchers.Main) {
+                            if (gen != transportGeneration.get()) { switchingToP2p = false; return@withContext }
                             supports5GHz = false
                             defaultBandMHz = 2437
                             saveDefaultBandMHz(context, 2437)
@@ -1399,6 +1401,7 @@ fun SendScreen(
             if (started != null) {
                 val descriptor = srv.descriptorFor(started)
                 withContext(Dispatchers.Main) {
+                    if (gen != transportGeneration.get()) { switchingToP2p = false; return@withContext }
                     srv.shownHost = descriptor.host
                     mode = DirectMode.P2P
                     ssid = started.ssid
@@ -1421,6 +1424,7 @@ fun SendScreen(
                     val hotInfo = hotspotManager.start()
                     val descriptor = srv.descriptorFor(hotInfo)
                     withContext(Dispatchers.Main) {
+                        if (gen != transportGeneration.get()) { switchingToP2p = false; return@withContext }
                         srv.shownHost = descriptor.host
                         mode = DirectMode.HOTSPOT
                         ssid = hotInfo.ssid
@@ -1432,6 +1436,7 @@ fun SendScreen(
                     }
                 } catch (_: Exception) {
                     withContext(Dispatchers.Main) {
+                        if (gen != transportGeneration.get()) { switchingToP2p = false; return@withContext }
                         error = "Wi-Fi Direct did not start: ${e?.message}."
                         switchingToP2p = false
                     }
