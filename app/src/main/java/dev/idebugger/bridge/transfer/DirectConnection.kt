@@ -516,6 +516,24 @@ class WifiDirectManager(context: Context) {
      * Auto uses it to rate the phone: no P2P, no Direct to pick. */
     fun isAvailable(): Boolean = manager != null
 
+    // 2.4.12: compare current group to ours before remove.
+    private suspend fun removeOwnGroup(
+        mgr: WifiP2pManager, ch: WifiP2pManager.Channel
+    ) {
+        val own = ownGroupName ?: return
+        val info = suspendCancellableCoroutine<android.net.wifi.p2p.WifiP2pGroup?> { cont ->
+            try {
+                mgr.requestGroupInfo(ch) { if (cont.isActive) cont.resume(it) }
+            } catch (_: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+        if (info?.networkName == own) {
+            try { mgr.removeGroup(ch, null) } catch (_: Exception) { }
+        }
+        ownGroupName = null
+    }
+
     @SuppressLint("MissingPermission")
     suspend fun startGroup(requestedFreqMHz: Int? = null): DirectNetworkInfo {
         val mgr = manager
@@ -535,12 +553,7 @@ class WifiDirectManager(context: Context) {
         // a stale group is still around, which happens after a failed
         // hotspot attempt or a previous transfer. Clear any old group,
         // turn Wi-Fi on if it is off, then try, and retry once on BUSY.
-        if (ownGroupName != null) {
-            try {
-                mgr.removeGroup(ch, null)
-            } catch (_: Exception) { }
-            ownGroupName = null
-        }
+        removeOwnGroup(mgr, ch)
         // 1.0.7: give the old group time to tear down. 500ms was short
         // enough that the next createGroup could hit a radio still in
         // flux and fail with ERROR instead of BUSY.
@@ -747,13 +760,7 @@ class WifiDirectManager(context: Context) {
             channel = null
             return
         }
-        if (ownGroupName != null) {
-            try {
-                mgr.removeGroup(ch, null)
-            } catch (_: Exception) {
-            }
-            ownGroupName = null
-        }
+        removeOwnGroup(mgr, ch)
         channel = null
         // Poll until the group is gone. requestGroupInfo returns null
         // once there is no group. Give it up to timeoutMs.
