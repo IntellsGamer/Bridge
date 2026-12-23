@@ -492,6 +492,15 @@ class LocalHotspotManager(context: Context) {
         }
         reservation = null
     }
+
+    // 2.4.30: stale teardown only stops its own hotspot.
+    fun stopIfSsid(expected: String?) {
+        val current = try {
+            @Suppress("DEPRECATION")
+            reservation?.wifiConfiguration?.SSID?.trim('"')
+        } catch (_: Exception) { null }
+        if (expected == null || current == null || current == expected) stop()
+    }
 }
 
 /** Sender side: a Wi-Fi Direct group (fallback when the hotspot fails). */
@@ -723,6 +732,12 @@ class WifiDirectManager(context: Context) {
         val ownerAddress = group.owner?.deviceAddress?.takeIf { it.isNotBlank() }
         ownGroupName = ssid
         return DirectNetworkInfo(DirectMode.P2P, ssid, pass, hostIp, ownerAddress, freqMHz)
+    }
+
+    // 2.4.30: stale teardown only stops its own group.
+    fun stopIfGroup(expected: String?) {
+        if (expected != null && ownGroupName != expected) return
+        stop()
     }
 
     fun stop() {
