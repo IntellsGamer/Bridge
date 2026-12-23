@@ -500,6 +500,9 @@ class WifiDirectManager(context: Context) {
     private val manager: WifiP2pManager? =
         appContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
     private var channel: WifiP2pManager.Channel? = null
+    // 2.4.9: only ever remove a group we created, never
+    // another app's P2P group.
+    @Volatile private var ownGroupName: String? = null
 
     /** 2.2.13: is Wi-Fi Direct available on this phone at all?
      * Auto uses it to rate the phone: no P2P, no Direct to pick. */
@@ -524,9 +527,12 @@ class WifiDirectManager(context: Context) {
         // a stale group is still around, which happens after a failed
         // hotspot attempt or a previous transfer. Clear any old group,
         // turn Wi-Fi on if it is off, then try, and retry once on BUSY.
-        try {
-            mgr.removeGroup(ch, null)
-        } catch (_: Exception) { }
+        if (ownGroupName != null) {
+            try {
+                mgr.removeGroup(ch, null)
+            } catch (_: Exception) { }
+            ownGroupName = null
+        }
         // 1.0.7: give the old group time to tear down. 500ms was short
         // enough that the next createGroup could hit a radio still in
         // flux and fail with ERROR instead of BUSY.
@@ -694,13 +700,15 @@ class WifiDirectManager(context: Context) {
         // can join as a real P2P client. The sender IS the owner, so
         // the owner's address is this phone's P2P address.
         val ownerAddress = group.owner?.deviceAddress?.takeIf { it.isNotBlank() }
+        ownGroupName = ssid
         return DirectNetworkInfo(DirectMode.P2P, ssid, pass, hostIp, ownerAddress, freqMHz)
     }
 
     fun stop() {
         val mgr = manager
         val ch = channel
-        if (mgr != null && ch != null) {
+        if (mgr != null && ch != null && ownGroupName != null) {
+            ownGroupName = null
             try {
                 mgr.removeGroup(ch, null)
             } catch (_: Exception) {
@@ -724,9 +732,12 @@ class WifiDirectManager(context: Context) {
             channel = null
             return
         }
-        try {
-            mgr.removeGroup(ch, null)
-        } catch (_: Exception) {
+        if (ownGroupName != null) {
+            try {
+                mgr.removeGroup(ch, null)
+            } catch (_: Exception) {
+            }
+            ownGroupName = null
         }
         channel = null
         // Poll until the group is gone. requestGroupInfo returns null
