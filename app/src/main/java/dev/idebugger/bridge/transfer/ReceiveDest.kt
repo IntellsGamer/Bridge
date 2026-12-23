@@ -637,6 +637,7 @@ class TreeDest(
                 // remove anything sitting on it first.
                 parent.findFile(name)?.delete()
                 if (doc.renameTo(name)) {
+                    try { parent.findFile(metaName)?.delete() } catch (_: Exception) { }
                     true
                 } else {
                     // Rename failed. Keep the part — the data is
