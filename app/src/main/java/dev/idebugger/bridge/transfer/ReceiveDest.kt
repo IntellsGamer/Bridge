@@ -212,41 +212,52 @@ class FileDest(val base: File) : ReceiveDest {
         }
     }
 
-    /** 2.4.3: component walk with dirfds. Each parent is
-     * opened O_NOFOLLOW relative to its parent dirfd, so a
-     * swapped symlink mid-walk cannot redirect the write. */
+    /** 2.4.3: component walk with dirfds via reflection
+     * (Os.openat is not public API). Each parent opened
+     * O_NOFOLLOW relative to its parent dirfd, so a swapped
+     * symlink mid-walk cannot redirect the write. Falls back
+     * to the plain O_NOFOLLOW path open when unavailable. */
     private fun openPartDirfd(relativePath: String, offset: Long): java.io.FileDescriptor {
+        val os = Class.forName("android.system.Os")
+        val openat = os.getMethod(
+            "openat", java.io.FileDescriptor::class.java, String::class.java,
+            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
+        )
+        val mkdirat = try {
+            os.getMethod(
+                "mkdirat", java.io.FileDescriptor::class.java,
+                String::class.java, Int::class.javaPrimitiveType
+            )
+        } catch (_: Exception) { null }
+        val oDirectory = 0x10000
         base.mkdirs()
         var dirfd = android.system.Os.open(
             base.absolutePath,
-            android.system.OsConstants.O_RDONLY or
-                android.system.OsConstants.O_DIRECTORY or
+            android.system.OsConstants.O_RDONLY or oDirectory or
                 android.system.OsConstants.O_NOFOLLOW, 0
         )
         val parts = relativePath.split("/")
         for (component in parts.dropLast(1)) {
             if (component.isEmpty() || component == ".") continue
-            try {
-                android.system.Os.mkdirat(dirfd, component, 0b111101101)
-            } catch (_: android.system.ErrnoException) { }
-            val next = android.system.Os.openat(
-                dirfd, component,
-                android.system.OsConstants.O_RDONLY or
-                    android.system.OsConstants.O_DIRECTORY or
+            try { mkdirat?.invoke(null, dirfd, component, 0b111101101) }
+            catch (_: Exception) { }
+            val next = openat.invoke(
+                null, dirfd, component,
+                android.system.OsConstants.O_RDONLY or oDirectory or
                     android.system.OsConstants.O_NOFOLLOW, 0
-            )
+            ) as java.io.FileDescriptor
             android.system.Os.close(dirfd)
             dirfd = next
         }
-        val fd = android.system.Os.openat(
-            dirfd, parts.last() + ".part",
+        val fd = openat.invoke(
+            null, dirfd, parts.last() + ".part",
             android.system.OsConstants.O_WRONLY or
                 android.system.OsConstants.O_CREAT or
                 android.system.OsConstants.O_NOFOLLOW or
                 if (offset > 0) android.system.OsConstants.O_APPEND
                 else android.system.OsConstants.O_TRUNC,
             0b110100100
-        )
+        ) as java.io.FileDescriptor
         android.system.Os.close(dirfd)
         return fd
     }
@@ -263,7 +274,7 @@ class FileDest(val base: File) : ReceiveDest {
                 java.io.FileOutputStream(openPartDirfd(relativePath, offset))
             } catch (e: android.system.ErrnoException) {
                 throw java.io.IOException(e)
-            } catch (_: RuntimeException) {
+            } catch (_: Exception) {
                 // Unit-test android.jar stub.
                 java.io.FileOutputStream(part, offset > 0)
             }
