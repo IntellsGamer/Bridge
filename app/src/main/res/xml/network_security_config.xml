@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+    <!-- Cleartext is LAN-only by design: sender is a phone on
+         the local network at a dynamic IP, so no domain pin is
+         possible. Payload is AES-GCM encrypted + HMAC authed
+         (protocol v2); nothing secret crosses in clear. -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />

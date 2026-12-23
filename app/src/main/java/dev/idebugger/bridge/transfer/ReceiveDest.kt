@@ -310,6 +310,15 @@ class FileDest(val base: File) : ReceiveDest {
                 false
             } else {
                 if (part.renameTo(out)) {
+                    // 2.4.6: fsync parent dir so rename survives crash.
+                    try {
+                        val dirFd = android.system.Os.open(
+                            out.parentFile!!.absolutePath,
+                            android.system.OsConstants.O_RDONLY, 0
+                        )
+                        android.system.Os.fsync(dirFd)
+                        android.system.Os.close(dirFd)
+                    } catch (_: Exception) { }
                     true
                 } else {
                     // Same folder, so the rename should land; if
@@ -560,7 +569,14 @@ class TreeDest(
         return try {
             val actual = context.contentResolver
                 .openOutputStream(doc.uri, if (offset > 0) "wa" else "w")
-                ?.use { write(it, offset) }
+                ?.use { stream ->
+                    val h = write(stream, offset)
+                    // 2.4.6: fsync before rename, same as FileDest.
+                    try {
+                        (stream as? java.io.FileOutputStream)?.fd?.sync()
+                    } catch (_: Exception) { }
+                    h
+                }
                 ?: return false
             val wholeOk = if (expectedXxhash.isEmpty()) expectedSize <= 0 || doc.length() == expectedSize
                 else if (offset == 0L) actual == expectedXxhash
