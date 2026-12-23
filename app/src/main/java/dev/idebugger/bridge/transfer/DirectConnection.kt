@@ -981,7 +981,6 @@ class P2pClient(context: Context) {
             this.deviceAddress = deviceAddress
             wps.setup = WpsInfo.PBC
         }
-        joinedSsid = ssid
         return connectOnce(config, timeoutMs)
     }
 
