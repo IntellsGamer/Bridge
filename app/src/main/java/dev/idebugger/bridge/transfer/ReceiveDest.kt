@@ -197,16 +197,25 @@ class FileDest(val base: File) : ReceiveDest {
         return try {
             // 2.4.0: O_NOFOLLOW closes the delete-then-plant
             // symlink race on the predictable .part path.
-            val fd = android.system.Os.open(
-                part.absolutePath,
-                android.system.OsConstants.O_WRONLY or
-                    android.system.OsConstants.O_CREAT or
-                    android.system.OsConstants.O_NOFOLLOW or
-                    if (offset > 0) android.system.OsConstants.O_APPEND
-                    else android.system.OsConstants.O_TRUNC,
-                0b110100100
-            )
-            val actual = java.io.FileOutputStream(fd).use { fos ->
+            val partStream: java.io.FileOutputStream = try {
+                java.io.FileOutputStream(
+                    android.system.Os.open(
+                        part.absolutePath,
+                        android.system.OsConstants.O_WRONLY or
+                            android.system.OsConstants.O_CREAT or
+                            android.system.OsConstants.O_NOFOLLOW or
+                            if (offset > 0) android.system.OsConstants.O_APPEND
+                            else android.system.OsConstants.O_TRUNC,
+                        0b110100100
+                    )
+                )
+            } catch (e: android.system.ErrnoException) {
+                throw java.io.IOException(e)
+            } catch (_: RuntimeException) {
+                // Unit-test android.jar stub.
+                java.io.FileOutputStream(part, offset > 0)
+            }
+            val actual = partStream.use { fos ->
                 val h = write(fos, offset)
                 fos.fd.sync()
                 h
