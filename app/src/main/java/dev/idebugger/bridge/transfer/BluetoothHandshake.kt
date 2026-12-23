@@ -219,7 +219,7 @@ object BluetoothHandshake {
                         delay(15_000)
                         try { socket.close() } catch (_: Exception) {}
                     }
-                    val result = try {
+                    val result: BluetoothHello? = try {
                         try {
                         withTimeoutOrNull(75_000) {
                             val out = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
@@ -266,6 +266,8 @@ object BluetoothHandshake {
                     }
                     if (result != null) return@withContext result
                   }
+                  @Suppress("UNREACHABLE_CODE")
+                  null
                 } finally {
                     acceptKiller.cancel()
                     server = null
