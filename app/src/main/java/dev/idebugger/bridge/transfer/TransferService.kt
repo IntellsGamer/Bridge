@@ -133,6 +133,8 @@ class TransferService : Service() {
         super.onDestroy()
     }
 
+    private val watchdog = android.os.Handler(android.os.Looper.getMainLooper())
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
@@ -179,6 +181,15 @@ class TransferService : Service() {
                 manager.notify(NOTIF_ID, buildNotification())
             }
         }
+        // 2.4.0: zombie guard. No start/update for 30 minutes
+        // means the transfer died without stopping the service.
+        watchdog.removeCallbacksAndMessages(null)
+        watchdog.postDelayed({
+            if (System.currentTimeMillis() - lastUpdateMs > 30 * 60_000) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }, 31 * 60_000)
         return START_NOT_STICKY
     }
 

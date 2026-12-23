@@ -95,6 +95,9 @@ data class StorageInfo(
 
 /** Plain File I/O, for folders on the phone's own storage. */
 class FileDest(val base: File) : ReceiveDest {
+    companion object {
+        private val reservedNames = mutableSetOf<String>()
+    }
     override val displayPath: String get() = base.absolutePath
 
     override fun freeSpaceBytes(): Long? {
@@ -137,9 +140,22 @@ class FileDest(val base: File) : ReceiveDest {
     }
 
     override fun uniqueName(relativePath: String): String {
-        val out = uniqueDestination(base, relativePath)
-        val parent = relativePath.substringBeforeLast("/", "")
-        return if (parent.isEmpty()) out.name else "$parent/${out.name}"
+        // 2.4.0: reserve the name so parallel downloads cannot
+        // both claim it before either file lands.
+        synchronized(reservedNames) {
+            var candidate = uniqueDestination(base, relativePath)
+            var n = 1
+            while (candidate.absolutePath in reservedNames) {
+                val name = candidate.name
+                val dot = name.lastIndexOf('.')
+                val stem = if (dot > 0) name.substring(0, dot) else name
+                val ext = if (dot > 0) name.substring(dot) else ""
+                candidate = File(candidate.parentFile, "$stem (${n++})$ext")
+            }
+            reservedNames.add(candidate.absolutePath)
+            val parent = relativePath.substringBeforeLast("/", "")
+            return if (parent.isEmpty()) candidate.name else "$parent/${candidate.name}"
+        }
     }
 
     override fun streamFile(
@@ -179,7 +195,18 @@ class FileDest(val base: File) : ReceiveDest {
         }
         val offset = if (part.exists()) part.length() else 0L
         return try {
-            val actual = java.io.FileOutputStream(part, offset > 0).use { fos ->
+            // 2.4.0: O_NOFOLLOW closes the delete-then-plant
+            // symlink race on the predictable .part path.
+            val fd = android.system.Os.open(
+                part.absolutePath,
+                android.system.OsConstants.O_WRONLY or
+                    android.system.OsConstants.O_CREAT or
+                    android.system.OsConstants.O_NOFOLLOW or
+                    if (offset > 0) android.system.OsConstants.O_APPEND
+                    else android.system.OsConstants.O_TRUNC,
+                0b110100100
+            )
+            val actual = java.io.FileOutputStream(fd).use { fos ->
                 val h = write(fos, offset)
                 fos.fd.sync()
                 h
