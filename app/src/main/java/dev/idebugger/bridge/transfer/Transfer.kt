@@ -303,10 +303,14 @@ fun sanitizeFileName(name: String): String {
         ) '_' else c
     }.joinToString("").trim()
     if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return "Unknown device"
-    if (cleaned.length <= 255) return cleaned
+    // 2.4.24: 255 is a BYTE limit (ext4/SAF), not chars.
+    if (cleaned.toByteArray(Charsets.UTF_8).size <= 255) return cleaned
     val dot = cleaned.lastIndexOf('.')
     val ext = if (dot > 0 && cleaned.length - dot <= 16) cleaned.substring(dot) else ""
-    return cleaned.take(255 - ext.length).trim() + ext
+    val budget = 255 - ext.toByteArray(Charsets.UTF_8).size
+    var base = cleaned.removeSuffix(ext)
+    while (base.toByteArray(Charsets.UTF_8).size > budget) base = base.dropLast(1)
+    return base.trim() + ext
 }
 
 /**

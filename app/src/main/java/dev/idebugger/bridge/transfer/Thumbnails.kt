@@ -200,6 +200,7 @@ object Thumbnails {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (bounds.outWidth > 20000 || bounds.outHeight > 20000) return null
         var sample = 1
         val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
         while (maxSide / sample > sizePx) sample *= 2

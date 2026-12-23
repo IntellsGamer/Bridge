@@ -2058,7 +2058,7 @@ fun SendScreen(
         // title, buttons and count stack with no gap and the
         // spacing looks broken (the 2.2.52 lesson).
         val pickingLocked = scanning || phase == SendPhase.PREPARING || phase == SendPhase.COMPLETED
-        val groups = selected.groupBy { it.relativePath.substringBefore("/") }
+        val groups = selected.groupBy { it.relativePath.substringBeforeLast("/", "") }
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(12.dp)

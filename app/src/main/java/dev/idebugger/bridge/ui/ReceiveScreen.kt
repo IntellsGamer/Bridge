@@ -2586,7 +2586,7 @@ fun ReceiveScreen(
     // 1.0.9: a disconnect does not bounce back to the scanner. It
     // pops up here, with Pair again to resume or Cancel to stop.
     if (showDisconnectDialog && disconnected) {
-        Dialog(onDismissRequest = { showDisconnectDialog = false }) {
+        Dialog(onDismissRequest = { /* 2.4.24: dismiss keeps dialog choices reachable */ }) {
             Card {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
