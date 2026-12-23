@@ -280,7 +280,10 @@ object ApkInstaller {
                     // 2.3.75: if the system never reports (OEM
                     // quirks), unregister instead of leaking.
                     mainHandler.postDelayed({
-                        try { context.unregisterReceiver(receiver) } catch (_: Exception) { }
+                        try {
+                            context.unregisterReceiver(receiver)
+                            postResult(false, "Install timed out waiting for the system")
+                        } catch (_: Exception) { }
                     }, 10 * 60 * 1000L)
                     session.commit(pending.intentSender)
                     committed = true
