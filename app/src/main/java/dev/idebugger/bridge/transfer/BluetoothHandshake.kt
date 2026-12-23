@@ -204,22 +204,24 @@ object BluetoothHandshake {
                     try { srv.close() } catch (_: Exception) {}
                 }
                 try {
+                  // 2.4.1: accept loop. One junk connection must not
+                  // kill the listener for the real receiver.
+                  while (true) {
                     val socket = try {
                         srv.accept()
                     } catch (_: Exception) {
                         return@withContext null
                     }
-                    acceptKiller.cancel()
                     client = socket
                     // 2.3.48: coroutine timeout cannot interrupt a
                     // blocking RFCOMM read; closing the socket can.
                     val killer = launch {
-                        delay(SOCKET_TIMEOUT_MS)
+                        delay(15_000)
                         try { socket.close() } catch (_: Exception) {}
                     }
-                    try {
+                    val result = try {
                         try {
-                        withTimeoutOrNull(SOCKET_TIMEOUT_MS) {
+                        withTimeoutOrNull(75_000) {
                             val out = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
                             val inp = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
                             val peer = readBoundedLine(inp)
@@ -241,7 +243,11 @@ object BluetoothHandshake {
                             if (name.isBlank() || address.isBlank()) {
                                 return@withTimeoutOrNull null
                             }
-                            if (!confirm(name, address)) return@withTimeoutOrNull null
+                            killer.cancel()
+                            val confirmed = withTimeoutOrNull(60_000) {
+                                confirm(name, address)
+                            } ?: false
+                            if (!confirmed) return@withTimeoutOrNull null
                             writeHello(out, myHello)
                             peer
                         }
@@ -258,6 +264,8 @@ object BluetoothHandshake {
                         } catch (_: Exception) {
                         }
                     }
+                    if (result != null) return@withContext result
+                  }
                 } finally {
                     acceptKiller.cancel()
                     server = null
@@ -294,7 +302,7 @@ object BluetoothHandshake {
                 return@withContext null
             }
             try {
-                withTimeoutOrNull(SOCKET_TIMEOUT_MS) {
+                withTimeoutOrNull(75_000) {
                     val out = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
                     val inp = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
                     writeHello(out, myHello)
