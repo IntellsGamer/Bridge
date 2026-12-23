@@ -671,7 +671,7 @@ fun SendScreen(
             // Location permission not granted: cannot tell, so do not block.
             true
         }
-        if (!locationOn && android.os.Build.VERSION.SDK_INT < 33) missing.add("location") // 2.4.26: nearby-wifi perm replaces location gate on 13+
+        if (!locationOn) missing.add("location") // live-tested gate, all versions: docs require Location Mode for P2P APIs, no 13+ exception. If it works, don't touch it.
         return missing
     }
 
