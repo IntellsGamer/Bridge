@@ -189,14 +189,32 @@ class MainActivity : ComponentActivity() {
                 // 1.0.26: consume files shared in from another app.
                 // Runs even while the requirements page is showing,
                 // so the files are already queued when the tabs appear.
+                // 2.3.92: shared-in files wait for Add/Discard;
+                // a hostile app must not silently queue a send.
                 val incoming = incomingShared.value
-                LaunchedEffect(incoming) {
-                    if (incoming.isNotEmpty()) {
-                        val result = addWithDedup(sendSelected, incoming)
-                        sendSelected = sendSelected + result.added
-                        incomingShared.value = emptyList()
-                        tab = 0
-                    }
+                if (incoming.isNotEmpty()) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { incomingShared.value = emptyList() },
+                        title = { androidx.compose.material3.Text("Add shared files?") },
+                        text = {
+                            androidx.compose.material3.Text(
+                                incoming.joinToString("\n") { it.name }
+                            )
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = {
+                                val result = addWithDedup(sendSelected, incoming)
+                                sendSelected = sendSelected + result.added
+                                incomingShared.value = emptyList()
+                                tab = 0
+                            }) { androidx.compose.material3.Text("Add") }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = { incomingShared.value = emptyList() }
+                            ) { androidx.compose.material3.Text("Discard") }
+                        }
+                    )
                 }
                 if (!gatePassed) {
                     RequirementsScreen(onContinue = { gatePassed = true })
