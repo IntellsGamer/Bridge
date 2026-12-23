@@ -610,7 +610,12 @@ class TreeDest(
             .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
         val doc = resumePart ?: try {
-            parent.createFile(mime, partName)
+            // 2.4.22: SAF providers may rename on collision;
+            // a renamed part breaks resume identity.
+            val created = parent.createFile(mime, partName)
+            if (created != null && created.name != partName) {
+                created.delete(); null
+            } else created
         } catch (_: Exception) {
             null
         } ?: return false

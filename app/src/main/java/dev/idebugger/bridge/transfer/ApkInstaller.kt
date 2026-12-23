@@ -139,8 +139,17 @@ object ApkInstaller {
                 try {
                     if (file.name.endsWith(".apks", ignoreCase = true)) {
                         ZipFile(file).use { zip ->
-                            val entries = zip.entries().toList()
+                            val all = zip.entries().toList()
+                            val entries = all
                                 .filter { it.name.endsWith(".apk", ignoreCase = true) }
+                            val dupes = entries.groupBy {
+                                it.name.substringAfterLast('/').lowercase()
+                            }.any { it.value.size > 1 }
+                            if (all.size > 64 || dupes) {
+                                try { session.abandon() } catch (_: Exception) { }
+                                postResult(false, "Bad .apks file")
+                                return@Thread
+                            }
                             // 2.3.45: zip-bomb caps + abandon the
                             // session instead of leaking it.
                             if (entries.isEmpty() || entries.size > 64 ||

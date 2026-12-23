@@ -31,8 +31,18 @@ object ReceiveLocation {
 
     /** Save the base dir. Null (or blank) clears it back to the default. */
     fun setBasePath(context: Context, path: String?) {
+        // 2.4.22: plain path replaces tree; release grant.
+        storedTreeUri(context)?.let { uri ->
+            try {
+                context.contentResolver.releasePersistableUriPermission(
+                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Exception) { }
+        }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_BASE, path?.takeIf { it.isNotBlank() }).apply()
+            .putString(KEY_BASE, path?.takeIf { it.isNotBlank() })
+            .remove(KEY_TREE_URI).apply()
     }
 
     /** The stored tree URI (an SD card or other volume picked with
@@ -144,6 +154,7 @@ object ReceiveLocation {
      * as-is; a relative stored value is under [downloadsDir]. */
     fun resolveBaseDir(stored: String?, downloadsDir: File, defaultDir: File): File {
         if (stored.isNullOrBlank()) return defaultDir
+        if (stored.split("/").any { it == ".." }) return defaultDir
         return if (stored.startsWith("/")) File(stored)
         else File(downloadsDir, stored)
     }

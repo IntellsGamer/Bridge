@@ -51,6 +51,7 @@ import dev.idebugger.bridge.transfer.DirectNetworkJoiner
 import dev.idebugger.bridge.transfer.LocalHotspotManager
 import dev.idebugger.bridge.transfer.P2pClient
 import dev.idebugger.bridge.transfer.WifiDirectManager
+import dev.idebugger.bridge.transfer.sanitizeFileName
 import dev.idebugger.bridge.transfer.sanitizeFolderName
 import dev.idebugger.bridge.ui.HistoryScreen
 import dev.idebugger.bridge.ui.ReceiveScreen
@@ -360,7 +361,7 @@ class MainActivity : ComponentActivity() {
                     // 2.3.90: provider names are hostile input:
                     // no separators, dot segments or bidi, clamped.
                     val rawName = doc.name ?: return@mapNotNull null
-                    val name = sanitizeFolderName(rawName).take(255)
+                    val name = sanitizeFileName(rawName)
                         .takeIf { it.isNotBlank() && it != "." && it != ".." && it != "Unknown device" }
                         ?: return@mapNotNull null
                     val size = doc.length().coerceAtLeast(0)

@@ -293,6 +293,22 @@ fun sanitizeFolderName(name: String): String {
     return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "Unknown device" else cleaned
 }
 
+/** 2.4.22: filename sanitizer: like folder, but 255 cap and
+ * extension preserved (shared-in long names kept whole). */
+fun sanitizeFileName(name: String): String {
+    val cleaned = name.map { c ->
+        if (c.code < 0x20 || c.code in 0x202A..0x202E || c.code in 0x2066..0x2069 ||
+            c.code in setOf(0x200B, 0x200E, 0x200F, 0x2060, 0xFEFF, 0x00AD, 0x180E) ||
+            c in "/\\:*?\"<>|"
+        ) '_' else c
+    }.joinToString("").trim()
+    if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return "Unknown device"
+    if (cleaned.length <= 255) return cleaned
+    val dot = cleaned.lastIndexOf('.')
+    val ext = if (dot > 0 && cleaned.length - dot <= 16) cleaned.substring(dot) else ""
+    return cleaned.take(255 - ext.length).trim() + ext
+}
+
 /**
  * 1.0.23: this device's name for the QR payload. The user-set device
  * name on Android 12+, otherwise the model name (e.g. SM-T295).
