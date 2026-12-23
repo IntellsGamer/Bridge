@@ -86,8 +86,22 @@ object BridgeCrypto {
             )
         ) return false
         synchronized(seenNonces) {
-            if (!seenNonces.add(nonce)) return false
-            if (seenNonces.size > 4096) seenNonces.clear()
+            // 2.3.94: entries carry their timestamp; evict expired
+            // first, then oldest. Clearing all let a captured
+            // request replay after a nonce flood.
+            val entry = "$nonce:$ts"
+            if (seenNonces.any { it.substringBefore(':') == nonce }) return false
+            seenNonces.add(entry)
+            seenNonces.removeAll {
+                val t = it.substringAfterLast(':').toLongOrNull() ?: 0
+                now - t > 120
+            }
+            while (seenNonces.size > 4096) {
+                val oldest = seenNonces.minByOrNull {
+                    it.substringAfterLast(':').toLongOrNull() ?: 0
+                } ?: break
+                seenNonces.remove(oldest)
+            }
         }
         return true
     }
