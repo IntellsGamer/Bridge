@@ -671,7 +671,7 @@ fun SendScreen(
             // Location permission not granted: cannot tell, so do not block.
             true
         }
-        if (!locationOn) missing.add("location")
+        if (!locationOn && android.os.Build.VERSION.SDK_INT < 33) missing.add("location") // 2.4.26: nearby-wifi perm replaces location gate on 13+
         return missing
     }
 
@@ -1284,7 +1284,9 @@ fun SendScreen(
     // the connection, then show a fresh QR for the same session.
     // The receiver scans it with Scan new QR and resumes from
     // where it stopped.
+    val transportGeneration = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     fun pairAgain() {
+        val gen = transportGeneration.incrementAndGet()
         showDisconnectDialog = false
         val srv = server ?: return
         // 2.2.14: rebuild the QR from the server's current done
@@ -1320,6 +1322,7 @@ fun SendScreen(
         scope.launch(Dispatchers.IO) {
             val (descriptor, directError) = setupDirect(srv)
             withContext(Dispatchers.Main) {
+                if (gen != transportGeneration.get()) return@withContext
                 if (descriptor == null) {
                     error = "Could not restart the connection: ${directError ?: "no Wi-Fi"}."
                     showDisconnectDialog = true
