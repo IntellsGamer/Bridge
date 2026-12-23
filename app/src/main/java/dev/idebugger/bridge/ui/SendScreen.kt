@@ -1065,7 +1065,9 @@ fun SendScreen(
     // the same.
     fun stopAll() = stopSendSession(context, state, hotspotManager, p2pManager)
 
+    val transportGeneration = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     fun cancelTransfer() {
+        transportGeneration.incrementAndGet()
         stopAll()
         phase = SendPhase.PICKING
         payload = null
@@ -1077,6 +1079,7 @@ fun SendScreen(
     // picking. The hash loop checks prepareCancelled, so a big file
     // stops at the next 8 KB read instead of finishing first.
     fun cancelPrepare() {
+        transportGeneration.incrementAndGet()
         prepareCancelled.set(true)
         prepareJob?.cancel()
         prepareJob = null
@@ -1284,7 +1287,6 @@ fun SendScreen(
     // the connection, then show a fresh QR for the same session.
     // The receiver scans it with Scan new QR and resumes from
     // where it stopped.
-    val transportGeneration = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     fun pairAgain() {
         val gen = transportGeneration.incrementAndGet()
         showDisconnectDialog = false
@@ -1355,6 +1357,7 @@ fun SendScreen(
         // to switch to a direct transport).
         if ((mode != DirectMode.HOTSPOT && mode != DirectMode.SAME_WIFI) || isWindowsShare || switchingToP2p) return
         switchingToP2p = true
+        val gen = transportGeneration.incrementAndGet()
         scope.launch(Dispatchers.IO) {
             // 2.2.63: try the default band first, then 2.4 GHz if
             // 5 GHz failed, before giving up and restoring the
@@ -1449,6 +1452,7 @@ fun SendScreen(
         // to switch to a direct transport).
         if ((mode != DirectMode.P2P && mode != DirectMode.SAME_WIFI) || isWindowsShare || switchingToHotspot) return
         switchingToHotspot = true
+        val gen = transportGeneration.incrementAndGet()
         scope.launch(Dispatchers.IO) {
             try {
                 // 2.2.30: stop the P2P group AND wait until it is
@@ -1462,6 +1466,7 @@ fun SendScreen(
                 val info = hotspotManager.start()
                 val descriptor = srv.descriptorFor(info)
                 withContext(Dispatchers.Main) {
+                    if (gen != transportGeneration.get()) { switchingToHotspot = false; return@withContext }
                     srv.shownHost = descriptor.host
                     mode = DirectMode.HOTSPOT
                     ssid = info.ssid
@@ -1510,12 +1515,14 @@ fun SendScreen(
         if (mode != DirectMode.P2P || isWindowsShare || switchingBand) return
         if (p2pFreqMHz == freqMHz) return
         switchingBand = true
+        val gen = transportGeneration.incrementAndGet()
         scope.launch(Dispatchers.IO) {
             try {
                 p2pManager.stopAndWait()
                 val info = p2pManager.startGroup(freqMHz)
                 val descriptor = srv.descriptorFor(info)
                 withContext(Dispatchers.Main) {
+                    if (gen != transportGeneration.get()) { switchingBand = false; return@withContext }
                     srv.shownHost = descriptor.host
                     ssid = info.ssid
                     p2pFreqMHz = info.frequencyMHz
