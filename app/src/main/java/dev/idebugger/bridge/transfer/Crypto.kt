@@ -56,11 +56,11 @@ object BridgeCrypto {
     }
 
     /** Auth header value: nonce.timestamp.hmac(path:nonce:timestamp). */
-    fun authHeader(key: ByteArray, path: String): String {
+    fun authHeader(key: ByteArray, path: String, offsetSec: Long = 0): String {
         val nonceBytes = ByteArray(12)
         SecureRandom().nextBytes(nonceBytes)
         val nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(nonceBytes)
-        val ts = System.currentTimeMillis() / 1000
+        val ts = System.currentTimeMillis() / 1000 + offsetSec
         return "$nonce.$ts.${hmacHex(subkey(key, "auth"), "$path:$nonce:$ts")}"
     }
 

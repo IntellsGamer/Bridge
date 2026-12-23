@@ -665,7 +665,12 @@ class TransferServer(
                 if (key == null || nonce.isEmpty() || nonce.length > 64) {
                     writeResponse(client, 404, "Not Found", ByteArray(0)); return
                 }
-                val proof = BridgeCrypto.hmacHex(BridgeCrypto.subkey(key, "probe"), "probe:$nonce")
+                // 2.3.96: proof covers server time; client learns
+                // clock offset so skewed phones still auth.
+                val serverTs = System.currentTimeMillis() / 1000
+                val proof = BridgeCrypto.hmacHex(
+                    BridgeCrypto.subkey(key, "probe"), "probe:$nonce:$serverTs"
+                ) + ":" + serverTs
                 writeResponse(client, 200, "OK", proof.toByteArray(Charsets.UTF_8))
                 return
             }
@@ -1036,6 +1041,8 @@ class TransferServer(
 }
 
 object TransferClient {
+    /** 2.3.96: server-minus-local clock offset from probe. */
+    @Volatile var clockOffsetSec: Long = 0
     class DownloadException(message: String) : Exception(message)
     // 2.3.42: free space hit the headroom floor mid-file. Not a
     // connection problem: no retries, the .part is kept, and the
@@ -1096,7 +1103,7 @@ object TransferClient {
         BridgeCrypto.keyBytes(descriptor.key)?.let { key ->
             connection.setRequestProperty(
                 BridgeCrypto.AUTH_HEADER,
-                BridgeCrypto.authHeader(key, path)
+                BridgeCrypto.authHeader(key, path, clockOffsetSec)
             )
         }
         return connection
@@ -1120,9 +1127,19 @@ object TransferClient {
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = connectTimeoutMs
             try {
-                connection.responseCode == 200 &&
-                    connection.inputStream.readNBytes(256).toString(Charsets.UTF_8).trim() ==
-                    BridgeCrypto.hmacHex(BridgeCrypto.subkey(key, "probe"), "probe:$nonce")
+                if (connection.responseCode != 200) false else {
+                    val body = connection.inputStream.readNBytes(256)
+                        .toString(Charsets.UTF_8).trim()
+                    val serverTs = body.substringAfterLast(':').toLongOrNull()
+                    val ok = serverTs != null && body ==
+                        BridgeCrypto.hmacHex(
+                            BridgeCrypto.subkey(key, "probe"), "probe:$nonce:$serverTs"
+                        ) + ":" + serverTs
+                    if (ok && serverTs != null) {
+                        clockOffsetSec = serverTs - System.currentTimeMillis() / 1000
+                    }
+                    ok
+                }
             } finally {
                 connection.disconnect()
             }
