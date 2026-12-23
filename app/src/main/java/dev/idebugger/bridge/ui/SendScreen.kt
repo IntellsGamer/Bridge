@@ -965,9 +965,7 @@ fun SendScreen(
         gen: Int,
         depth: Int = 0
     ) {
-        // 2.3.43: depth + count caps; a hostile/deep tree must
-        // not stack-overflow or scan forever.
-        if (depth > 32 || out.size > 100_000) {
+        if (depth > 512 || out.size > 100_000) {
             // 2.4.7: surface truncation, never silent.
             scanTruncated = true
             return
