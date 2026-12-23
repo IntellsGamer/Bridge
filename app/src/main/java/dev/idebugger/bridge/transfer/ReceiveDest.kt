@@ -191,6 +191,9 @@ class FileDest(val base: File) : ReceiveDest {
         // good, only the rename is broken, and deleting it would
         // lose a file the sender may no longer be around to
         // re-send.
+        if (part.exists() &&
+            System.currentTimeMillis() - part.lastModified() > 7L * 24 * 60 * 60 * 1000
+        ) part.delete()
         if (part.exists()) {
             if (expectedXxhash.isNotEmpty()) {
                 val partHash = try { xxhashFile(part) } catch (_: Exception) { "" }
@@ -401,8 +404,14 @@ class FileDest(val base: File) : ReceiveDest {
                 .forEach { file ->
                 if (java.nio.file.Files.isSymbolicLink(file.toPath())) return@forEach
                 if (!file.isFile) return@forEach
-                if (file.name.endsWith(".part")) return@forEach
                 val modified = try { file.lastModified() } catch (_: Exception) { 0L }
+                // 2.4.7: abandoned .part older than 7 days is
+                // stale resume state, not a received file.
+                if (file.name.endsWith(".part")) {
+                    val stale = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+                    if (modified in 1 until stale && file.delete()) deleted++
+                    return@forEach
+                }
                 if (modified in 1 until olderThanMs) {
                     if (file.delete()) deleted++
                 }

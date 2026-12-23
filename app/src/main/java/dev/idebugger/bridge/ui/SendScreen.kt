@@ -591,6 +591,7 @@ fun SendScreen(
     }
     var scanning by remember { mutableStateOf(false) }
     var scannedCount by remember { mutableStateOf(0) }
+    var scanTruncated by remember { mutableStateOf(false) }
     // 1.0.24: APK sharing — the installed-app picker. null means
     // the list is still loading; the dialog opens the moment the
     // user taps "Add app" and fills in when the load lands.
@@ -966,7 +967,11 @@ fun SendScreen(
     ) {
         // 2.3.43: depth + count caps; a hostile/deep tree must
         // not stack-overflow or scan forever.
-        if (depth > 32 || out.size > 100_000) return
+        if (depth > 32 || out.size > 100_000) {
+            // 2.4.7: surface truncation, never silent.
+            scanTruncated = true
+            return
+        }
         if (scanCancelled.get() || scanGen.get() != gen) return
         if (doc.isFile) {
             val name = doc.name ?: "file"
@@ -2210,7 +2215,7 @@ fun SendScreen(
             item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(24.dp))
-                Text("Scanning… $scannedCount files found")
+                Text(if (scanTruncated) "Scanning… $scannedCount files (folder too large, some skipped)" else "Scanning… $scannedCount files found")
                 TextButton(onClick = { scanCancelled.set(true) }) { Text("Cancel") }
             }
             }
