@@ -198,7 +198,8 @@ class MainActivity : ComponentActivity() {
                         title = { androidx.compose.material3.Text("Add shared files?") },
                         text = {
                             androidx.compose.material3.Text(
-                                incoming.joinToString("\n") { it.name }
+                                incoming.take(20).joinToString("\n") { it.name } +
+                                    if (incoming.size > 20) "\n…and ${incoming.size - 20} more" else ""
                             )
                         },
                         confirmButton = {
