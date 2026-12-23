@@ -76,9 +76,21 @@ public class BridgeClient
             // 1.0.21: manifest cap 16 MiB like Android.
             if (resp.Content.Headers.ContentLength > 16 * 1024 * 1024)
                 throw new DownloadException("Manifest too large");
-            var raw = await resp.Content.ReadAsByteArrayAsync(ct);
-            if (raw.Length > 16 * 1024 * 1024)
-                throw new DownloadException("Manifest too large");
+            // 1.0.22: stream with hard cap, chunked included.
+            byte[] raw;
+            await using (var ms = new MemoryStream())
+            {
+                await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+                var mbuf = new byte[64 * 1024];
+                int mn;
+                while ((mn = await stream.ReadAsync(mbuf, 0, mbuf.Length, ct)) > 0)
+                {
+                    if (ms.Length + mn > 16 * 1024 * 1024)
+                        throw new DownloadException("Manifest too large");
+                    ms.Write(mbuf, 0, mn);
+                }
+                raw = ms.ToArray();
+            }
             var key = BridgeCrypto.KeyBytes(descriptor.Key);
             var json = key != null
                 ? System.Text.Encoding.UTF8.GetString(BridgeCrypto.Decrypt(key, raw, $"s2r:manifest:{descriptor.Session}"))
