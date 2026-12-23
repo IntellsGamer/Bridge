@@ -91,7 +91,11 @@ data class TransferDescriptor(
                 d.token.isBlank() || d.fileCount < 0 || d.totalBytes < 0 ||
                 d.doneCount < 0 || (d.key.isNotEmpty() && BridgeCrypto.keyBytes(d.key) == null) ||
                 (d.isDirect && d.ssid.isNullOrBlank())
-            ) null else d
+            ) null else d.copy(
+                senderName = d.senderName
+                    ?.let { BluetoothHandshake.stripIdentity(it) }
+                    ?.takeIf { it.isNotBlank() }
+            )
         } catch (e: Exception) {
             null
         }
