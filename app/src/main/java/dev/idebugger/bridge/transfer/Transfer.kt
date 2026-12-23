@@ -602,11 +602,11 @@ class TransferServer(
         receiverPaused = paused
         if (paused) {
             if (_state.value == State.DOWNLOADING) _state.value = State.PAUSED
-            expiresAtMsMutable = System.currentTimeMillis() + 10 * 60 * 1000
+            expiresAtMsMutable = minOf(System.currentTimeMillis() + 10 * 60 * 1000, expiresAtMs + 2 * 60 * 60 * 1000)
         } else {
             lastChunkMs = System.currentTimeMillis()
             lastActivityMs = lastChunkMs
-            expiresAtMsMutable = System.currentTimeMillis() + 10 * 60 * 1000
+            expiresAtMsMutable = minOf(System.currentTimeMillis() + 10 * 60 * 1000, expiresAtMs + 2 * 60 * 60 * 1000)
             if (_state.value == State.PAUSED) _state.value = State.DOWNLOADING
         }
     }
@@ -729,7 +729,7 @@ class TransferServer(
                         synchronized(ackedIndices) { ackedIndices.sorted() }
                     )
                     val plain = Json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
-                    val body = if (v2) BridgeCrypto.encrypt(sessionKey!!, plain, "manifest:$sessionId") else plain
+                    val body = if (v2) BridgeCrypto.encrypt(sessionKey!!, plain, "s2r:manifest:$sessionId") else plain
                     writeResponse(client, 200, "OK", body, "application/json")
                 }
                 "/ack" -> {
@@ -854,7 +854,7 @@ class TransferServer(
                     servingIndex = index
                     receiverPaused = false
                     downloading = true
-                    expiresAtMsMutable = System.currentTimeMillis() + 10 * 60 * 1000
+                    expiresAtMsMutable = minOf(System.currentTimeMillis() + 10 * 60 * 1000, expiresAtMs + 2 * 60 * 60 * 1000)
                     _state.value = State.DOWNLOADING
                     // 2.2.54: track this stream in the active set,
                     // and publish the per-file progress so the Send
@@ -903,7 +903,7 @@ class TransferServer(
                         var n: Int
                         while (fileIn.read(buf).also { n = it } != -1) {
                             if (v2) {
-                                BridgeCrypto.writeFrame(client.getOutputStream(), sessionKey!!, buf, n, "f:$sessionId:$index:$offset:${frameCounter++}")
+                                BridgeCrypto.writeFrame(client.getOutputStream(), sessionKey!!, buf, n, "s2r:f:$sessionId:$index:$offset:${frameCounter++}")
                             } else {
                                 client.getOutputStream().write(buf, 0, n)
                             }
@@ -1176,7 +1176,7 @@ object TransferClient {
                 if (raw.size > 16 * 1024 * 1024) throw DownloadException("Manifest too large")
                 val key = BridgeCrypto.keyBytes(descriptor.key)
                 val json = if (key != null) {
-                    BridgeCrypto.decrypt(key, raw, "manifest:${descriptor.session}").toString(Charsets.UTF_8)
+                    BridgeCrypto.decrypt(key, raw, "s2r:manifest:${descriptor.session}").toString(Charsets.UTF_8)
                 } else raw.toString(Charsets.UTF_8)
                 return Json { ignoreUnknownKeys = true }.decodeFromString<PackageManifest>(json)
             } catch (e: java.net.SocketTimeoutException) {
@@ -1331,7 +1331,7 @@ object TransferClient {
                     if (encrypted) {
                         // 2.3.43: AES-GCM frames; a spoofed or
                         // tampered stream fails the tag here.
-                        val frame = BridgeCrypto.readFrame(input, key!!, "f:${descriptor.session}:$index:$resumeOffset:${frameCounter++}") ?: break
+                        val frame = BridgeCrypto.readFrame(input, key!!, "s2r:f:${descriptor.session}:$index:$resumeOffset:${frameCounter++}") ?: break
                         chunk = frame
                         n = frame.size
                     } else {
