@@ -1628,7 +1628,7 @@ fun ReceiveScreen(
                     kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                         if (kotlinx.coroutines.withTimeoutOrNull(30_000) {
                             running.values.forEach {
-                                try { it.await() } catch (_: Exception) {}
+                                try { it.await() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
                             }
                         } == null) {
                             android.util.Log.w("Bridge", "parallel await timed out")
