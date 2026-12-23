@@ -1096,12 +1096,16 @@ fun ReceiveScreen(
                 val remainingBytes = manifest.files.indices
                     .filter { it !in completedIndices }
                     .sumOf { i ->
+                        // 2.4.2: credit only a plausible .part at
+                        // the real path; uniqueName here reserved
+                        // names and credited the wrong file.
+                        val size = manifest.files[i].size.coerceAtLeast(0)
                         val partBytes = try {
-                            dest.length(dest.uniqueName(manifest.files[i].path) + ".part")
+                            dest.length(manifest.files[i].path + ".part")
                         } catch (_: Exception) {
                             0L
-                        }.coerceIn(0L, manifest.files[i].size)
-                        manifest.files[i].size - partBytes
+                        }.let { if (it in 0..size) it else 0L }
+                        size - partBytes
                     }
                 val freeNow = dest.freeSpaceBytes()
                 if (storageWarningNeeded(remainingBytes, freeNow, headroomBytes)) {
@@ -1207,6 +1211,7 @@ fun ReceiveScreen(
                 suspend fun downloadOneFile(index: Int, entry: ManifestEntry): FileOutcome {
                     // Zip-slip guard: the file must stay inside the
                     // destination folder.
+                    if (entry.size < 0) return FileOutcome.Rejected(entry.path)
                     if (!dest.isInside(entry.path)) return FileOutcome.Rejected(entry.path)
                     // 2.2.14: literal-duplicate guard. The ack for a
                     // file can be lost after the file itself landed

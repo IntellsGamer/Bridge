@@ -143,6 +143,7 @@ class FileDest(val base: File) : ReceiveDest {
         // 2.4.0: reserve the name so parallel downloads cannot
         // both claim it before either file lands.
         synchronized(reservedNames) {
+            if (reservedNames.size > 1024) reservedNames.clear()
             var candidate = uniqueDestination(base, relativePath)
             var n = 1
             while (candidate.absolutePath in reservedNames) {
@@ -166,6 +167,14 @@ class FileDest(val base: File) : ReceiveDest {
     ): Boolean {
         val part = File(base, "$relativePath.part")
         val out = File(base, relativePath)
+        // 2.4.2: a symlinked parent folder redirects the whole
+        // write outside the destination. Reject, never follow.
+        var ancestor = out.parentFile
+        while (ancestor != null && ancestor.path.length >= base.path.length) {
+            if (java.nio.file.Files.isSymbolicLink(ancestor.toPath())) return false
+            if (ancestor.path == base.path) break
+            ancestor = ancestor.parentFile
+        }
         out.parentFile?.mkdirs()
         // 2.3.46: a pre-planted symlink at the .part path would
         // append the download into its target. Remove the link
@@ -194,6 +203,18 @@ class FileDest(val base: File) : ReceiveDest {
             if (expectedSize <= 0 || part.length() >= expectedSize) part.delete()
         }
         val offset = if (part.exists()) part.length() else 0L
+        try {
+            return streamFileInner(part, out, relativePath, expectedXxhash, expectedSize, offset, write)
+        } finally {
+            synchronized(reservedNames) { reservedNames.remove(out.absolutePath) }
+        }
+    }
+
+    private fun streamFileInner(
+        part: File, out: File, relativePath: String,
+        expectedXxhash: String, expectedSize: Long, offset: Long,
+        write: (java.io.OutputStream, Long) -> String
+    ): Boolean {
         return try {
             // 2.4.0: O_NOFOLLOW closes the delete-then-plant
             // symlink race on the predictable .part path.
