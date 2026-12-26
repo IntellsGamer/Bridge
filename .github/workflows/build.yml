@@ -58,23 +58,29 @@ jobs:
         # gradle.properties pins workers.max=1 and no Kotlin daemon
         # for the sandbox build farm. CI runners are normal machines,
         # so override both or the build crawls.
-        run: >-
-          gradle --no-daemon --console=plain --max-workers=4
-          -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseG1GC"
-          -Pkotlin.daemon.enabled=true
-          testReleaseUnitTest assembleRelease
+        run: |
+          gradle --no-daemon --console=plain --max-workers=4 \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseG1GC" \
+            -Pkotlin.daemon.enabled=true \
+            testReleaseUnitTest assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk bridge-arm.apk
+          gradle --no-daemon --console=plain --max-workers=4 \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseG1GC" \
+            -Pkotlin.daemon.enabled=true -PbridgeAbi=x86_64 \
+            assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk bridge-x86_64.apk
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
-          APK=app/build/outputs/apk/release/app-release.apk
-          cp "$APK" "bridge-$VERSION.apk"
+          cp bridge-arm.apk "bridge-$VERSION.apk"
+          cp bridge-x86_64.apk "bridge-$VERSION-x86_64.apk"
           if gh release view "v$VERSION" >/dev/null 2>&1; then
-            gh release upload "v$VERSION" "bridge-$VERSION.apk" --clobber
+            gh release upload "v$VERSION" "bridge-$VERSION.apk" "bridge-$VERSION-x86_64.apk" --clobber
           else
-            gh release create "v$VERSION" "bridge-$VERSION.apk" \
+            gh release create "v$VERSION" "bridge-$VERSION.apk" "bridge-$VERSION-x86_64.apk" \
               --title "Bridge $VERSION" \
               --notes "Bridge $VERSION, built by GitHub Actions from $GITHUB_SHA."
           fi

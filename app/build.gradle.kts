@@ -28,15 +28,13 @@ android {
         applicationId = "dev.idebugger.bridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 242
-        versionName = "2.4.40"
+        versionCode = 243
+        versionName = "2.4.41"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // 2.2.45: ship ARM only. The ML Kit barcode native lib
-        // (libbarhopper_v3.so) is ~6MB per ABI and x86/x86_64
-        // account for ~12MB of the 24MB APK; no real phone uses
-        // x86 any more. Tab A is armeabi-v7a, modern phones arm64.
         ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+            val abi = (project.findProperty("bridgeAbi") as String?) ?: "arm"
+            abiFilters += if (abi == "x86_64") listOf("x86_64")
+            else listOf("armeabi-v7a", "arm64-v8a")
         }
     }
 
