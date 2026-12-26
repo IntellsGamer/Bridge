@@ -1069,6 +1069,17 @@ class TransferServer(
 }
 
 object TransferClient {
+    private fun java.io.InputStream.readUpTo(max: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (out.size() < max) {
+            val n = read(buf, 0, minOf(buf.size, max - out.size()))
+            if (n < 0) break
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     /** 2.3.97: clock offset per session, never global. */
     private val clockOffsets = java.util.concurrent.ConcurrentHashMap<String, Long>()
     class DownloadException(message: String) : Exception(message)
@@ -1156,7 +1167,7 @@ object TransferClient {
             connection.readTimeout = connectTimeoutMs
             try {
                 if (connection.responseCode != 200) false else {
-                    val body = connection.inputStream.readNBytes(256)
+                    val body = connection.inputStream.readUpTo(256)
                         .toString(Charsets.UTF_8).trim()
                     val serverTs = body.substringAfterLast(':').toLongOrNull()
                     val ok = serverTs != null && body ==
@@ -1199,7 +1210,7 @@ object TransferClient {
             try {
                 val code = connection.responseCode
                 if (code != 200) throw DownloadException("Transfer failed (HTTP $code)")
-                val raw = connection.inputStream.readNBytes(16 * 1024 * 1024 + 1)
+                val raw = connection.inputStream.readUpTo(16 * 1024 * 1024 + 1)
                 if (raw.size > 16 * 1024 * 1024) throw DownloadException("Manifest too large")
                 val key = BridgeCrypto.keyBytes(descriptor.key)
                 val json = if (key != null) {
