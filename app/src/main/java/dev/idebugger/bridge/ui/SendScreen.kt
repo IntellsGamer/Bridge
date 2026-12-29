@@ -52,6 +52,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.InsertDriveFile
@@ -63,7 +65,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -437,6 +442,7 @@ fun KeepScreenOn(active: Boolean) {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SendScreen(
     modifier: Modifier = Modifier,
@@ -2371,41 +2377,45 @@ fun SendScreen(
         // 1.0.8: the requirements card is an overlay over the layout,
         // not a row in the scroll, with a close button.
         if (showRequirementsDialog && missingRequirements.isNotEmpty()) {
-            Dialog(onDismissRequest = { showRequirementsDialog = false }) {
-                Card {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Turn on before sending", style = MaterialTheme.typography.titleMedium)
-                            IconButton(onClick = { showRequirementsDialog = false }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Close")
-                            }
-                        }
-                        Text(
-                            if (isWindowsShare) {
-                                "Share to Windows needs Wi-Fi on, with this phone on the same network as the PC. Turn Wi-Fi on, then tap Share to Windows again."
-                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                "The hotspot needs Wi-Fi and Location on, and the app needs the Wi-Fi permission. Fix what is missing, then tap Show QR to send again."
-                            } else {
-                                "The hotspot needs Wi-Fi and Location on, and the app needs the Location permission. Fix what is missing, then tap Show QR to send again."
-                            },
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        if (missingRequirements.contains("wifi")) {
-                            Button(onClick = { openWifiSettings() }) { Text("Open Wi-Fi settings") }
-                        }
-                        if (missingRequirements.contains("location")) {
-                            Button(onClick = { openLocationSettings() }) { Text("Open Location settings") }
-                        }
-                        if (missingRequirements.contains("permission")) {
-                            Button(onClick = { wifiLauncher.launch(wifiPermission) }) {
-                                Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) "Grant Wi-Fi permission" else "Grant Location permission")
-                            }
+            ModalBottomSheet(
+                onDismissRequest = { showRequirementsDialog = false },
+                sheetState = rememberModalBottomSheetState()
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Filled.WifiOff, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
+                    Text("Turn on before sending", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        if (isWindowsShare) "Share to Windows needs Wi-Fi on, with this phone on the same network as the PC."
+                        else "Bridge connects directly, so Wi-Fi and Location need to be on. Android requires Location for direct Wi-Fi connections.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (missingRequirements.contains("wifi")) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Filled.Wifi, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Wi-Fi is off", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                            Button(onClick = { openWifiSettings() }) { Text("Turn on") }
                         }
                     }
+                    if (missingRequirements.contains("location")) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Filled.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Location is off", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                            Button(onClick = { openLocationSettings() }) { Text("Turn on") }
+                        }
+                    }
+                    if (missingRequirements.contains("permission")) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Filled.Wifi, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) "Wi-Fi permission needed" else "Location permission needed", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                            Button(onClick = { wifiLauncher.launch(wifiPermission) }) { Text("Allow") }
+                        }
+                    }
+                    OutlinedButton(onClick = { showRequirementsDialog = false }, modifier = Modifier.fillMaxWidth()) { Text("Not now") }
+                    Spacer(Modifier.height(16.dp))
                 }
             }
         }
