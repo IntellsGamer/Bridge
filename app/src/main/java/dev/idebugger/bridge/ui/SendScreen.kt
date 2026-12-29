@@ -1953,7 +1953,7 @@ fun SendScreen(
         // 1.0.9: once the receiver connects, the picker goes away
         // and a dedicated transfer screen takes its place, overall
         // progress on top and the current file below it.
-        if (phase == SendPhase.COMPLETED || phase == SendPhase.FAILED || phase == SendPhase.NO_WIFI) {
+        if (phase == SendPhase.FAILED || phase == SendPhase.NO_WIFI) {
             AnimatedContent(targetState = phase, modifier = Modifier.weight(1f), label = "transferState") { statePhase ->
             Column(
                 Modifier.fillMaxSize(),
@@ -1998,7 +1998,7 @@ fun SendScreen(
                 }
             }
             }
-        } else if (phase == SendPhase.DOWNLOADING) {
+        } else if (phase == SendPhase.DOWNLOADING || phase == SendPhase.COMPLETED) {
             Column(
                 Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -2103,7 +2103,26 @@ fun SendScreen(
                 // file progress above from the list of files
                 // already sent below. It only shows once at least
                 // one file is done, so it never heads an empty list.
-                if (acked.isNotEmpty()) {
+                if (phase == SendPhase.COMPLETED) {
+                    item(key = "success") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(top = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(72.dp))
+                            Spacer(Modifier.height(8.dp))
+                            Text("Transfer complete", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                if (isWindowsShare) "All files were downloaded by the PC."
+                                else "All files were downloaded by the other phone.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (phase != SendPhase.COMPLETED && acked.isNotEmpty()) {
                     item(key = "files-heading") {
                         Text(
                             "Files",
@@ -2118,7 +2137,7 @@ fun SendScreen(
                 // 2.3.36: keyed by file, so the scroll holds
                 // still while rows land above the view.
                 // 2.3.37: rows appear instantly, no fade.
-                items(acked.sorted(), key = { "done-$it" }) { i ->
+                items(if (phase == SendPhase.COMPLETED) emptyList() else acked.sorted(), key = { "done-$it" }) { i ->
                     val sent = selected.getOrNull(i) ?: return@items
                     Card {
                         Row(
