@@ -48,7 +48,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.QrCode2
@@ -2299,11 +2302,46 @@ fun SendScreen(
 
         if (phase == SendPhase.COMPLETED) {
             item {
-            Text(
-                if (isWindowsShare) "Sent. All files were downloaded by the PC."
-                else "Sent. All files were downloaded by the other phone.",
-                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary
-            )
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(72.dp))
+                Text("Transfer complete", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    if (isWindowsShare) "All files were downloaded by the PC."
+                    else "All files were downloaded by the other phone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            }
+        }
+        if (phase == SendPhase.FAILED) {
+            item {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(72.dp))
+                Text("Transfer failed", style = MaterialTheme.typography.titleLarge)
+                Text("The connection was lost before everything arrived.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            }
+        }
+        if (phase == SendPhase.NO_WIFI) {
+            item {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.WifiOff, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(72.dp))
+                Text("No direct connection", style = MaterialTheme.typography.titleLarge)
+                Text("Turn on Wi-Fi and Location, then try again.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             }
         }
 
