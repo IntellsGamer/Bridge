@@ -23,6 +23,7 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -1953,12 +1954,13 @@ fun SendScreen(
         // and a dedicated transfer screen takes its place, overall
         // progress on top and the current file below it.
         if (phase == SendPhase.COMPLETED || phase == SendPhase.FAILED || phase == SendPhase.NO_WIFI) {
+            AnimatedContent(targetState = phase, modifier = Modifier.weight(1f), label = "transferState") { statePhase ->
             Column(
-                Modifier.weight(1f).fillMaxWidth(),
+                Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                when (phase) {
+                when (statePhase) {
                     SendPhase.COMPLETED -> {
                         Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(72.dp))
                         Spacer(Modifier.height(16.dp))
@@ -1994,6 +1996,7 @@ fun SendScreen(
                         }
                     }
                 }
+            }
             }
         } else if (phase == SendPhase.DOWNLOADING) {
             Column(
@@ -3006,6 +3009,13 @@ fun SendScreen(
     // dismisses and the transfer keeps going.
     val transferActive = phase == SendPhase.PREPARING || phase == SendPhase.WAITING || phase == SendPhase.DOWNLOADING
     BackHandler(enabled = transferActive) { showLeaveDialog = true }
+    BackHandler(enabled = phase == SendPhase.COMPLETED || phase == SendPhase.FAILED || phase == SendPhase.NO_WIFI) {
+        if (phase == SendPhase.COMPLETED) {
+            TransferService.stop(context)
+            onSelectedChange(emptyList()); skipped = 0; payload = null
+        }
+        phase = SendPhase.PICKING
+    }
     if (showLeaveDialog) {
         Dialog(onDismissRequest = { showLeaveDialog = false }) {
             Card {
