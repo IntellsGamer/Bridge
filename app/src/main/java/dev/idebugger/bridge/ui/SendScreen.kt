@@ -2122,7 +2122,7 @@ fun SendScreen(
                         }
                     }
                 }
-                if (phase != SendPhase.COMPLETED && acked.isNotEmpty()) {
+                if (acked.isNotEmpty()) {
                     item(key = "files-heading") {
                         Text(
                             "Files",
@@ -2137,7 +2137,7 @@ fun SendScreen(
                 // 2.3.36: keyed by file, so the scroll holds
                 // still while rows land above the view.
                 // 2.3.37: rows appear instantly, no fade.
-                items(if (phase == SendPhase.COMPLETED) emptyList() else acked.sorted(), key = { "done-$it" }) { i ->
+                items(acked.sorted(), key = { "done-$it" }) { i ->
                     val sent = selected.getOrNull(i) ?: return@items
                     Card {
                         Row(
