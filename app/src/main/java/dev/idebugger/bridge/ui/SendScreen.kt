@@ -441,8 +441,7 @@ fun KeepScreenOn(active: Boolean) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SendScreen(
     modifier: Modifier = Modifier,
