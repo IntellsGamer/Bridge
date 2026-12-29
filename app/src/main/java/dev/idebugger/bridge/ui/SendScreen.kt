@@ -1952,7 +1952,50 @@ fun SendScreen(
         // 1.0.9: once the receiver connects, the picker goes away
         // and a dedicated transfer screen takes its place, overall
         // progress on top and the current file below it.
-        if (phase == SendPhase.DOWNLOADING) {
+        if (phase == SendPhase.COMPLETED || phase == SendPhase.FAILED || phase == SendPhase.NO_WIFI) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                when (phase) {
+                    SendPhase.COMPLETED -> {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(72.dp))
+                        Spacer(Modifier.height(16.dp))
+                        Text("Transfer complete", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            if (isWindowsShare) "All files were downloaded by the PC."
+                            else "All files were downloaded by the other phone.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    SendPhase.FAILED -> {
+                        Icon(Icons.Filled.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(72.dp))
+                        Spacer(Modifier.height(16.dp))
+                        Text("Transfer failed", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Text("The connection was lost before everything arrived.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        error?.let {
+                            Spacer(Modifier.height(8.dp))
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    else -> {
+                        Icon(Icons.Filled.WifiOff, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(72.dp))
+                        Spacer(Modifier.height(16.dp))
+                        Text("No direct connection", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Turn on Wi-Fi and Location, then try again.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        error?.let {
+                            Spacer(Modifier.height(8.dp))
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        } else if (phase == SendPhase.DOWNLOADING) {
             Column(
                 Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -2298,51 +2341,6 @@ fun SendScreen(
 
         error?.let {
             item { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        }
-
-        if (phase == SendPhase.COMPLETED) {
-            item {
-            Column(
-                Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(72.dp))
-                Text("Transfer complete", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    if (isWindowsShare) "All files were downloaded by the PC."
-                    else "All files were downloaded by the other phone.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            }
-        }
-        if (phase == SendPhase.FAILED) {
-            item {
-            Column(
-                Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Filled.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(72.dp))
-                Text("Transfer failed", style = MaterialTheme.typography.titleLarge)
-                Text("The connection was lost before everything arrived.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            }
-        }
-        if (phase == SendPhase.NO_WIFI) {
-            item {
-            Column(
-                Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Filled.WifiOff, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(72.dp))
-                Text("No direct connection", style = MaterialTheme.typography.titleLarge)
-                Text("Turn on Wi-Fi and Location, then try again.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            }
         }
 
         item { Spacer(Modifier.height(16.dp)) }

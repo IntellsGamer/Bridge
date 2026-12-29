@@ -28,8 +28,8 @@ android {
         applicationId = "dev.idebugger.bridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 248
-        versionName = "2.5.1"
+        versionCode = 249
+        versionName = "2.5.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             val abi = (project.findProperty("bridgeAbi") as String?) ?: "arm"
