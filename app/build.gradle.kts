@@ -29,7 +29,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = 247
-        versionName = "2.4.45"
+        versionName = "2.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             val abi = (project.findProperty("bridgeAbi") as String?) ?: "arm"
