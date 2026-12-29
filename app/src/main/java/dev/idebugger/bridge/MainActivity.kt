@@ -83,6 +83,8 @@ class MainActivity : ComponentActivity() {
     // stacking a second one.
     private val incomingShared = mutableStateOf<List<SelectedFile>>(emptyList())
     private val scanningShared = mutableStateOf(false)
+    private val scanProgress = mutableStateOf(0 to 0)
+    @Volatile private var scanCancelled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -195,44 +197,39 @@ class MainActivity : ComponentActivity() {
                 // 2.3.92: shared-in files wait for Add/Discard;
                 // a hostile app must not silently queue a send.
                 val incoming = incomingShared.value
-                if (scanningShared.value && incoming.isEmpty()) {
+                if (incoming.isNotEmpty()) {
+                    val result = addWithDedup(sendSelected, incoming)
+                    sendSelected = sendSelected + result.added
+                    incomingShared.value = emptyList()
+                    tab = 0
+                }
+                if (scanningShared.value) {
+                    val (done, total) = scanProgress.value
                     androidx.compose.material3.AlertDialog(
                         onDismissRequest = {},
                         title = { androidx.compose.material3.Text("Scanning shared files…") },
                         text = {
-                            androidx.compose.material3.Row(
-                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
+                            androidx.compose.foundation.layout.Column(
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
                             ) {
-                                androidx.compose.material3.CircularProgressIndicator()
-                                androidx.compose.material3.Text("Reading the files you shared.")
+                                androidx.compose.material3.Text(
+                                    if (total > 0) "$done of $total files" else "Reading the files you shared."
+                                )
+                                if (total > 0) {
+                                    androidx.compose.material3.LinearProgressIndicator(
+                                        progress = { done.toFloat() / total }
+                                    )
+                                } else {
+                                    androidx.compose.material3.LinearProgressIndicator()
+                                }
                             }
                         },
-                        confirmButton = {}
-                    )
-                }
-                if (incoming.isNotEmpty()) {
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = { incomingShared.value = emptyList() },
-                        title = { androidx.compose.material3.Text("Add shared files?") },
-                        text = {
-                            androidx.compose.material3.Text(
-                                incoming.take(20).joinToString("\n") { it.name } +
-                                    if (incoming.size > 20) "\n…and ${incoming.size - 20} more" else ""
-                            )
-                        },
-                        confirmButton = {
-                            androidx.compose.material3.TextButton(onClick = {
-                                val result = addWithDedup(sendSelected, incoming)
-                                sendSelected = sendSelected + result.added
-                                incomingShared.value = emptyList()
-                                tab = 0
-                            }) { androidx.compose.material3.Text("Add") }
-                        },
+                        confirmButton = {},
                         dismissButton = {
-                            androidx.compose.material3.TextButton(
-                                onClick = { incomingShared.value = emptyList() }
-                            ) { androidx.compose.material3.Text("Discard") }
+                            androidx.compose.material3.TextButton(onClick = {
+                                scanCancelled = true
+                                scanningShared.value = false
+                            }) { androidx.compose.material3.Text("Cancel") }
                         }
                     )
                 }
@@ -368,9 +365,15 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {
         }
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+        scanCancelled = false
+        scanProgress.value = 0 to minOf(uris.size, 1000)
         scanningShared.value = true
         lifecycleScope.launch(Dispatchers.IO) {
+            var scanned = 0
             val files = uris.take(1000).mapNotNull { uri ->
+                if (scanCancelled) return@mapNotNull null
+                scanned += 1
+                scanProgress.value = scanned to minOf(uris.size, 1000)
                 // 2.3.54: per-URI guard. A hostile sender can hand
                 // a URI whose provider throws SecurityException on
                 // name/length; that must skip the file, not crash.
@@ -428,7 +431,7 @@ class MainActivity : ComponentActivity() {
             }
             withContext(Dispatchers.Main) {
                 scanningShared.value = false
-                if (files.isNotEmpty()) {
+                if (!scanCancelled && files.isNotEmpty()) {
                     incomingShared.value = incomingShared.value + files
                 }
             }
