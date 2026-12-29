@@ -2578,6 +2578,13 @@ fun SendScreen(
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Send more files") }
         }
+        if (phase == SendPhase.FAILED || phase == SendPhase.NO_WIFI) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { phase = SendPhase.PICKING },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Cancel") }
+        }
         // 1.0.15: after tapping Show QR, the counting line sits in
         // the bottom bar, like the Show QR button, so the
         // "Checking files… x of y" count never scrolls away.
