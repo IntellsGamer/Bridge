@@ -21,6 +21,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CallReceived
 import androidx.compose.material.icons.filled.Person
@@ -81,6 +82,7 @@ class MainActivity : ComponentActivity() {
     // Bridge is open reuse this activity (onNewIntent) instead of
     // stacking a second one.
     private val incomingShared = mutableStateOf<List<SelectedFile>>(emptyList())
+    private val scanningShared = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -193,6 +195,22 @@ class MainActivity : ComponentActivity() {
                 // 2.3.92: shared-in files wait for Add/Discard;
                 // a hostile app must not silently queue a send.
                 val incoming = incomingShared.value
+                if (scanningShared.value && incoming.isEmpty()) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = {},
+                        title = { androidx.compose.material3.Text("Scanning shared files…") },
+                        text = {
+                            androidx.compose.material3.Row(
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
+                            ) {
+                                androidx.compose.material3.CircularProgressIndicator()
+                                androidx.compose.material3.Text("Reading the files you shared.")
+                            }
+                        },
+                        confirmButton = {}
+                    )
+                }
                 if (incoming.isNotEmpty()) {
                     androidx.compose.material3.AlertDialog(
                         onDismissRequest = { incomingShared.value = emptyList() },
@@ -350,6 +368,7 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {
         }
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+        scanningShared.value = true
         lifecycleScope.launch(Dispatchers.IO) {
             val files = uris.take(1000).mapNotNull { uri ->
                 // 2.3.54: per-URI guard. A hostile sender can hand
@@ -407,8 +426,9 @@ class MainActivity : ComponentActivity() {
                     )
                 } catch (_: Exception) { }
             }
-            if (files.isNotEmpty()) {
-                withContext(Dispatchers.Main) {
+            withContext(Dispatchers.Main) {
+                scanningShared.value = false
+                if (files.isNotEmpty()) {
                     incomingShared.value = incomingShared.value + files
                 }
             }
