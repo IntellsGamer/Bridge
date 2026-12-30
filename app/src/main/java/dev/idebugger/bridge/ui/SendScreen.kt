@@ -2035,7 +2035,7 @@ fun SendScreen(
                 // mid-scroll in the Files section.
                 item(key = "header") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (state.receiverPaused.value) "Paused by receiver" else "Sending…", style = MaterialTheme.typography.headlineMedium)
+                Text(if (phase == SendPhase.COMPLETED) "Done" else if (state.receiverPaused.value) "Paused by receiver" else "Sending…", style = MaterialTheme.typography.headlineMedium)
                 Text(
                     when (mode) {
                         DirectMode.HOTSPOT -> "Direct connection • Hotspot"
@@ -2166,7 +2166,9 @@ fun SendScreen(
                 }
                 item(key = "trailing") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Timer paused while downloading", style = MaterialTheme.typography.bodyMedium)
+                if (phase != SendPhase.COMPLETED) {
+                    Text("Timer paused while downloading", style = MaterialTheme.typography.bodyMedium)
+                }
                 if (disconnected) {
                     Text(
                         "Waiting for the receiver to pair again…",
@@ -2178,7 +2180,21 @@ fun SendScreen(
                 } // end of the trailing Column
                 } // end of the trailing item
                 }
-                OutlinedButton(onClick = { cancelTransfer() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel transfer") }
+                if (phase == SendPhase.COMPLETED) {
+                    Button(
+                        onClick = {
+                            if (receiverDone) {
+                                TransferService.stop(context)
+                                phase = SendPhase.PICKING; onSelectedChange(emptyList()); skipped = 0; payload = null
+                            } else {
+                                showReceiverNotDoneDialog = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Send more files") }
+                } else {
+                    OutlinedButton(onClick = { cancelTransfer() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel transfer") }
+                }
             }
         } else {
         // 2.2.59: the picker is a LazyColumn, not a scrolling
