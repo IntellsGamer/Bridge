@@ -7,3 +7,9 @@ release.keystore
 keystore.properties
 *.keystore
 *.jks
+build-*.sh
+finish-*.sh
+worker-build.sh
+logo-options/
+.idea/
+*.iml
