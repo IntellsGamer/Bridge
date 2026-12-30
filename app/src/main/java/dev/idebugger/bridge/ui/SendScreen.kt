@@ -2001,6 +2001,11 @@ fun SendScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(24.dp))
+                OutlinedButton(
+                    onClick = { phase = SendPhase.PICKING },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Cancel") }
             }
             }
         } else if (phase == SendPhase.DOWNLOADING || phase == SendPhase.COMPLETED) {
