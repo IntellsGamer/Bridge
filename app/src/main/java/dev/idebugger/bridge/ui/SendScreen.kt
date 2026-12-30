@@ -2387,10 +2387,6 @@ fun SendScreen(
             }
         }
 
-        error?.let {
-            item { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        }
-
         item { Spacer(Modifier.height(16.dp)) }
         } // end of the LazyColumn
 
